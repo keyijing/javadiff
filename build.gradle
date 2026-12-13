@@ -1,0 +1,70 @@
+plugins {
+    id 'application'
+}
+
+repositories { mavenCentral() }
+
+application {
+    mainClass = 'javadiff.Main'
+    applicationDefaultJvmArgs = ['-Dfile.encoding=UTF-8']
+}
+
+sourceSets {
+    examples { java.srcDirs = ['examples'] }
+}
+
+def os = System.getProperty('os.name').toLowerCase()
+def ext = os.contains('win') ? 'dll' : os.contains('mac') ? 'dylib' : 'so'
+def arch = System.getProperty('os.arch') in ['amd64', 'x86_64'] ? 'x64' : 'arm64'
+def z3 = 'org.sosy-lab:javasmt-solver-z3:4.15.4'
+configurations { z3Native }
+
+dependencies {
+    implementation 'org.ow2.asm:asm-util:9.8'
+    implementation z3
+    for (lib in ['libz3', 'libz3java']) {
+        z3Native "${z3}:${lib}-${arch}@${ext}"
+    }
+    implementation 'com.google.code.gson:gson:2.13.1'
+    testImplementation sourceSets.examples.output
+    testImplementation 'org.junit.platform:junit-platform-console-standalone:1.12.2'
+}
+
+// Install native libraries alongside the application jar, once per build.
+def nativeLibs = tasks.register('nativeLibs', Sync) {
+    from configurations.z3Native
+    rename ".*-(libz3(?:java)?)-${arch}\\.(.*)", '$1.$2'
+    into layout.buildDirectory.dir('native')
+}
+distributions.main.contents {
+    from(nativeLibs) { into 'lib' }
+}
+tasks.withType(JavaForkOptions).configureEach {
+    dependsOn nativeLibs
+    systemProperty 'javadiff.nativeDir', layout.buildDirectory.dir('native').get().asFile.absolutePath
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+    options.encoding = 'UTF-8'
+}
+
+tasks.register('demo', Sync) {
+    dependsOn installDist
+    from(sourceSets.examples.output)
+    from(configurations.testRuntimeClasspath.filter { it.name.startsWith('junit-platform-console-standalone-') }) {
+        rename { 'junit.jar' }
+    }
+    into layout.buildDirectory.dir('demo')
+}
+
+test {
+    dependsOn demo
+    useJUnitPlatform()
+}
+
+tasks.register('experiment', JavaExec) {
+    dependsOn demo, testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'javadiff.Experiment'
+}
