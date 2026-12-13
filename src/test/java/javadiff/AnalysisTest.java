@@ -5,6 +5,7 @@ import com.microsoft.z3.Status;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -196,5 +197,13 @@ class AnalysisTest {
         assertEquals("Enclosing.Nested.b", r.counterexample().newCall());
         Main.save(dir, r);
         compile(dir, dir.resolve(r.testFile()), dir + java.io.File.pathSeparator + JUNIT);
+    }
+
+    @ParameterizedTest
+    @MethodSource("javadiff.Experiment#cases")
+    void dataset(Experiment.Case c) throws Throwable {
+        var spec = c.spec();
+        new Experiment(spec).truth(c);
+        compare(DEMO, spec.oldMethod(), spec.newMethod(), spec.arity(), spec.min(), spec.max(), c.expected());
     }
 }

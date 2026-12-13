@@ -1,0 +1,21 @@
+id,oldMethod,newMethod,arity,min,max,expected,oracle
+01D,demo.Shipping#feeOld,demo.Shipping#feeNew,1,0,200,DIFFERENT,enumerate
+01E,demo.Shipping#feeOld,demo.Shipping#feeRewrite,1,0,200,EQUIVALENT_IN_DOMAIN,enumerate
+02D,demo.Rules#inRange,demo.Rules#exclusive,2,0,200,DIFFERENT,enumerate
+02E,demo.Rules#inRange,demo.Rules#renamed,2,0,200,EQUIVALENT_IN_DOMAIN,enumerate
+03D,demo.Rules#maximum,demo.Rules#wrongMax,3,-2147483648,2147483647,DIFFERENT,2 1 3
+03E,demo.Rules#maximum,demo.Rules#runningMax,3,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
+04D,demo.Rules#grows,demo.Rules#always,1,-2147483648,2147483647,DIFFERENT,2147483647
+04E,demo.Rules#grows,demo.Rules#hasRoom,1,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
+05D,demo.Rules#negate,demo.Rules#saturate,1,-2147483648,2147483647,DIFFERENT,-2147483648
+05E,demo.Rules#negate,demo.Rules#subtract,1,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
+06D,demo.Rules#clamp,demo.Rules#wider,1,-32,32,DIFFERENT,enumerate
+06E,demo.Rules#clamp,demo.Rules#clipped,1,-32,32,EQUIVALENT_IN_DOMAIN,enumerate
+07D,demo.Rules#outside,demo.Rules#earlier,1,-20,20,DIFFERENT,enumerate
+07E,demo.Rules#outside,demo.Rules#inside,1,-20,20,EQUIVALENT_IN_DOMAIN,enumerate
+08D,demo.Rules#stock,demo.Rules#shortage,2,0,60,DIFFERENT,enumerate
+08E,demo.Rules#stock,demo.Rules#balance,2,0,60,EQUIVALENT_IN_DOMAIN,enumerate
+09D,demo.Rules#credit,demo.Rules#movedTerm,3,-2147483648,2147483647,DIFFERENT,2147483647 1 10
+09E,demo.Rules#credit,demo.Rules#capped,3,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
+10D,demo.Rules#transfer,demo.Rules#positiveOnly,2,-2147483648,2147483647,DIFFERENT,-1 -1
+10E,demo.Rules#transfer,demo.Rules#byDifference,2,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
