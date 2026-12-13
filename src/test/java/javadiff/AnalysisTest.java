@@ -20,11 +20,11 @@ import static org.junit.jupiter.api.Assertions.*;
 class AnalysisTest {
     private static final Path FIXTURES = Path.of("build/classes/java/test");
     private static final String F = "javadiff.Fixtures#";
-    private static final Spec SHIPPING_CHANGE = new Spec(SHIPPING + "feeOld", SHIPPING + "feeNew",
+    private static final Spec SHIPPING_CHANGE = new Spec(DEMO, SHIPPING + "feeOld", SHIPPING + "feeNew",
             1, 0, 200, 10000);
 
     private static Result compare(Path dir, String a, String b, int n, int lo, int hi, Result.Status expected) {
-        var r = new Analysis(dir, new Spec(a, b, n, lo, hi, 10000)).run();
+        var r = new Analysis(new Spec(dir, a, b, n, lo, hi, 10000)).run();
         assertEquals(expected, r.status(), r.reason());
         if (expected == EQUIVALENT_IN_DOMAIN) {
             assertNull(r.reason());
@@ -60,7 +60,9 @@ class AnalysisTest {
         var r = compare(DEMO, RULES + "maximum", RULES + "runningMax", 3, MIN_VALUE, MAX_VALUE,
                 EQUIVALENT_IN_DOMAIN);
         assertEquals(4, r.stats().oldPaths);
-        assertEquals(4, r.stats().newPaths);
+        assertEquals(1, r.stats().newPaths);
+        assertEquals(2, r.stats().merges);
+        assertEquals(1, r.stats().diffQueries);
     }
 
     @Test void t07_negation() {
@@ -77,8 +79,9 @@ class AnalysisTest {
     @Test void t08_infeasibleAndShortCircuit() {
         var r = compare(FIXTURES, F + "impossible", F + "impossibleEdit", 1, MIN_VALUE, MAX_VALUE,
                 EQUIVALENT_IN_DOMAIN);
-        assertEquals(2, r.stats().oldPaths);
-        assertEquals(2, r.stats().newPaths);
+        assertEquals(1, r.stats().oldPaths);
+        assertEquals(1, r.stats().newPaths);
+        assertEquals(2, r.stats().merges);
         compare(DEMO, RULES + "outside", RULES + "inside", 1, MIN_VALUE, MAX_VALUE, EQUIVALENT_IN_DOMAIN);
         compare(FIXTURES, F + "nested", F + "split", 1, MIN_VALUE, MAX_VALUE, EQUIVALENT_IN_DOMAIN);
         compare(DEMO, RULES + "transfer", RULES + "byDifference", 2, MIN_VALUE, MAX_VALUE, EQUIVALENT_IN_DOMAIN);
@@ -87,7 +90,7 @@ class AnalysisTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"multiply", "divide", "call", "load"})
+    @ValueSource(strings = {"divide", "load", "store", "array", "floating"})
     void t09_unsupported(String name) {
         var r = compare(FIXTURES, F + "identity", F + name, 1, MIN_VALUE, MAX_VALUE, UNKNOWN);
         assertTrue(r.reason().contains(name) && r.reason().contains("@"), r.reason());
@@ -96,13 +99,16 @@ class AnalysisTest {
     }
 
     @Test void loopBoundAndPartialCounterexample(@TempDir Path dir) throws Exception {
-        compare(FIXTURES, F + "floorTen", F + "loop", 1, -22, 10, EQUIVALENT_IN_DOMAIN);
-        var partial = compare(FIXTURES, F + "identity", F + "loop", 1, MIN_VALUE, MAX_VALUE, DIFFERENT);
+        var exact = compare(FIXTURES, F + "floorTen", F + "loop", 1, MIN_VALUE, MAX_VALUE, EQUIVALENT_IN_DOMAIN);
+        assertEquals(1, exact.stats().loopSummaries);
+        var stride = compare(FIXTURES, F + "finishTwo", F + "stepTwo", 1, MIN_VALUE, MAX_VALUE, EQUIVALENT_IN_DOMAIN);
+        assertEquals(1, stride.stats().loopSummaries);
+        var partial = compare(FIXTURES, F + "identity", F + "countdown", 1, 1, 34, DIFFERENT);
         assertTrue(partial.reason().contains("back edge limit"));
-        assertTrue(partial.counterexample().input()[0] < 10);
-        assertEquals(10, partial.counterexample().newValue());
+        assertTrue(partial.counterexample().input()[0] <= 33);
+        assertEquals(0, partial.counterexample().newValue());
         Main.save(dir, partial);
-        var unknown = compare(FIXTURES, F + "floorTen", F + "loop", 1, -23, 10, UNKNOWN);
+        var unknown = compare(FIXTURES, F + "zero", F + "countdown", 1, 1, 34, UNKNOWN);
         checkUnknown(dir, unknown, "back edge limit");
         assertEquals(33, unknown.stats().newPaths);
         compare(FIXTURES, F + "identity", F + "forever", 1, 0, 0, UNKNOWN);
@@ -114,25 +120,25 @@ class AnalysisTest {
     }
 
     @Test void t09_incompleteSearch(@TempDir Path out) throws Exception {
-        var unknown = new Analysis(DEMO, SHIPPING_CHANGE, 10, (s, q) -> Status.UNKNOWN, Replay::run).run();
+        var unknown = new Analysis(SHIPPING_CHANGE, 10, (s, q) -> Status.UNKNOWN, Replay::run).run();
         checkUnknown(out, unknown, "solver UNKNOWN");
         assertEquals(1, unknown.stats().solverCalls);
-        var timeout = new Analysis(DEMO, SHIPPING_CHANGE, 10, (s, q) -> {
+        var timeout = new Analysis(SHIPPING_CHANGE, 10, (s, q) -> {
             throw new Incomplete("solver timeout");
         }, Replay::run).run();
         checkUnknown(out, timeout, "timeout");
-        var limit = new Analysis(DEMO, SHIPPING_CHANGE, 1, Solver::check, Replay::run).run();
+        var limit = new Analysis(SHIPPING_CHANGE, 1, Solver::check, Replay::run).run();
         checkUnknown(out, limit, "path limit");
         assertEquals(1, limit.stats().oldPaths);
     }
 
     @Test void t10_replayFailures(@TempDir Path out) throws Exception {
-        var mismatch = new Analysis(DEMO, SHIPPING_CHANGE, 10, Solver::check, (dir, spec, in, ms) ->
+        var mismatch = new Analysis(SHIPPING_CHANGE, 10, Solver::check, (spec, in, ms) ->
                 new int[]{1, 8}).run();
         checkUnknown(out, mismatch, "mismatch");
         assertEquals(1, mismatch.stats().candidates);
         assertEquals(0, mismatch.stats().confirmed);
-        var timeout = new Analysis(DEMO, SHIPPING_CHANGE, 10, Solver::check, (dir, spec, in, ms) -> {
+        var timeout = new Analysis(SHIPPING_CHANGE, 10, Solver::check, (spec, in, ms) -> {
             throw new IOException("JVM timeout");
         }).run();
         checkUnknown(out, timeout, "timeout");
@@ -140,8 +146,8 @@ class AnalysisTest {
         compare(FIXTURES, F + "identity", broken + "identity", 1, 0, 10, EQUIVALENT_IN_DOMAIN);
         var failure = compare(FIXTURES, F + "identity", broken + "add", 1, 0, 10, UNKNOWN);
         checkUnknown(out, failure, "broken initializer");
-        var slow = new Spec(F + "identity", "javadiff.Fixtures$Slow#add", 1, 0, 10, 1000);
-        var realTimeout = new Analysis(FIXTURES, slow).run();
+        var slow = new Spec(FIXTURES, F + "identity", "javadiff.Fixtures$Slow#add", 1, 0, 10, 1000);
+        var realTimeout = new Analysis(slow).run();
         checkUnknown(out, realTimeout, "timeout");
         assertEquals(1, realTimeout.stats().candidates);
     }

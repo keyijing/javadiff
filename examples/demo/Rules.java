@@ -77,4 +77,40 @@ public class Rules {
     public static int transfer(int from, int to) { return from == to ? 0 : 12; }
     public static int positiveOnly(int from, int to) { return from == to && from > 0 ? 0 : 12; }
     public static int byDifference(int from, int to) { return to - from != 0 ? 12 : 0; }
+
+    public static int parkingFee(int minutes, int cents) {
+        for (int i = 0; i < minutes; i++) cents += 3;
+        return cents;
+    }
+
+    public static int higherRate(int minutes, int cents) {
+        for (int i = 0; i < minutes; i++) cents += 4;
+        return cents;
+    }
+
+    public static int directFee(int minutes, int cents) {
+        return minutes > 0 ? cents + 3 * minutes : cents;
+    }
+
+    public static int activeFlags(int mask) {
+        int count = 0;
+        for (int i = 0; i < 16; i++) {
+            if ((mask & (1 << i)) != 0) count++;
+        }
+        return count;
+    }
+
+    public static int skipTopBit(int mask) {
+        int count = 0;
+        for (int i = 0; i < 15; i++) {
+            if ((mask & (1 << i)) != 0) count++;
+        }
+        return count;
+    }
+
+    public static int countBits(int mask) {
+        int count = 0;
+        for (int i = 0; i < 16; i++) count += (mask >>> i) & 1;
+        return count;
+    }
 }

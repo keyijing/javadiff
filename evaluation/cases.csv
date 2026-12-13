@@ -25,3 +25,7 @@ id,oldMethod,newMethod,arity,min,max,expected,oracle
 12E,demo.LibraryCases#capacity,demo.LibraryCases#growIfNeeded,2,0,1024,EQUIVALENT_IN_DOMAIN,enumerate
 13D,demo.LibraryCases#retryDelay,demo.LibraryCases#extraRetry,1,-2,10,DIFFERENT,enumerate
 13E,demo.LibraryCases#retryDelay,demo.LibraryCases#stopAtCap,1,-2,10,EQUIVALENT_IN_DOMAIN,enumerate
+14D,demo.Rules#parkingFee,demo.Rules#higherRate,2,0,1000000,DIFFERENT,1 0
+14E,demo.Rules#parkingFee,demo.Rules#directFee,2,0,1000000,EQUIVALENT_IN_DOMAIN,proof
+15D,demo.Rules#activeFlags,demo.Rules#skipTopBit,1,0,65535,DIFFERENT,enumerate
+15E,demo.Rules#activeFlags,demo.Rules#countBits,1,0,65535,EQUIVALENT_IN_DOMAIN,enumerate

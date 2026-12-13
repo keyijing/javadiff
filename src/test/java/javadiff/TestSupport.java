@@ -69,7 +69,7 @@ final class TestSupport {
         assertEquals(0, exit, "javac " + source);
     }
 
-    // The isolated directory contains only the method under test and the compiled JUnit class.
+    // Retain the method under test, its private helpers and the compiled JUnit class.
     // Swap the method body without recompiling the test or including the old entry point.
     static void verifyGenerated(Path out, Result result) throws Exception {
         Path dir = out.resolve("isolated");
@@ -80,8 +80,9 @@ final class TestSupport {
         String classFile = target[0].replace('.', '/') + ".class";
         Path isolatedClass = dir.resolve(classFile);
         Files.createDirectories(isolatedClass.getParent());
-        byte[] original = Files.readAllBytes(DEMO.resolve(classFile));
-        installMethod(original, target[1], target[1], isolatedClass);
+        byte[] changedClass = Files.readAllBytes(Path.of(spec.newClasses()).resolve(classFile));
+        byte[] baseClass = Files.readAllBytes(Path.of(spec.oldClasses()).resolve(classFile));
+        installMethod(changedClass, target[1], target[1], isolatedClass);
         compile(dir, out.resolve(result.testFile()), dir + File.pathSeparator + JUNIT);
         String testClass = target[0].substring(0, target[0].lastIndexOf('.') + 1)
                 + result.testFile().replace(".java", "");
@@ -93,7 +94,7 @@ final class TestSupport {
         assertEquals(1, changed.exit, changed.output);
         assertTrue(changed.output.contains("expected: <" + w.oldValue() + "> but was: <" + w.newValue() + ">"),
                 changed.output);
-        installMethod(original, base[1], target[1], isolatedClass);
+        installMethod(baseClass, base[1], target[1], isolatedClass);
         ProcessResult restored = process(command);
         assertEquals(0, restored.exit, restored.output);
         assertTrue(restored.output.contains("1 tests successful"), restored.output);
@@ -102,9 +103,8 @@ final class TestSupport {
     private static void installMethod(byte[] bytes, String from, String to, Path file) throws Exception {
         var node = new ClassNode();
         new ClassReader(bytes).accept(node, 0);
-        node.methods.removeIf(m -> !m.name.equals(from));
-        assertEquals(1, node.methods.size());
-        node.methods.get(0).name = to;
+        node.methods.removeIf(m -> !m.name.equals(from) && (m.access & org.objectweb.asm.Opcodes.ACC_PRIVATE) == 0);
+        node.methods.stream().filter(m -> m.name.equals(from)).findFirst().orElseThrow().name = to;
         var writer = new ClassWriter(0);
         node.accept(writer);
         Files.write(file, writer.toByteArray());

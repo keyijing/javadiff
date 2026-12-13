@@ -7,7 +7,7 @@ package demo;
 public class LibraryCases {
     // OpenJDK 21 checkFromIndexSize: 1 means the slice is valid, 0 rejects it.
     public static int validSlice(int offset, int size, int length) {
-        if (offset < 0 || size < 0 || length < 0) return 0;
+        if ((offset | size | length) < 0) return 0;
         return size <= length - offset ? 1 : 0;
     }
 
@@ -28,15 +28,15 @@ public class LibraryCases {
     public static int capacity(int required, int limit) {
         if (required < 0 || required > limit || required >= THRESHOLD) return -1;
         int bytes = 64;
-        while (bytes < required) bytes += bytes;
-        return bytes > limit ? limit : bytes;
+        while (bytes < required) bytes <<= 1;
+        return Math.min(bytes, limit);
     }
 
     public static int growOnEqual(int required, int limit) {
         if (required < 0 || required > limit || required >= THRESHOLD) return -1;
         int bytes = 64;
-        while (bytes <= required) bytes += bytes;
-        return bytes > limit ? limit : bytes;
+        while (bytes <= required) bytes <<= 1;
+        return Math.min(bytes, limit);
     }
 
     public static int growIfNeeded(int required, int limit) {
@@ -53,16 +53,18 @@ public class LibraryCases {
     // Spring 6.2.8 ExponentialBackOff: retry index starts at zero, -1 means STOP.
     public static int retryDelay(int attempt) {
         if (attempt < 0 || attempt >= 6) return -1;
-        int ms = 100;
-        for (int i = 0; i < attempt; i++) ms += ms;
-        return ms > 1500 ? 1500 : ms;
+        return backoff(attempt);
     }
 
     public static int extraRetry(int attempt) {
         if (attempt < 0 || attempt > 6) return -1;
+        return backoff(attempt);
+    }
+
+    private static int backoff(int attempt) {
         int ms = 100;
-        for (int i = 0; i < attempt; i++) ms += ms;
-        return ms > 1500 ? 1500 : ms;
+        for (int i = 0; i < attempt; i++) ms = Math.min(1500, 2 * ms);
+        return ms;
     }
 
     public static int stopAtCap(int attempt) {

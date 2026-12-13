@@ -13,6 +13,7 @@ record Result(Status status, Spec comparison, Stats stats, String reason, Witnes
 
     static final class Stats {
         int oldPaths, newPaths, pairs, solverCalls, candidates, confirmed;
+        int merges, loopSummaries, calls, diffQueries;
         long elapsedMs;
     }
 

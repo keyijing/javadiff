@@ -14,14 +14,15 @@ import static javadiff.Result.Status.*;
 
 public final class Main {
     private static final String HELP = """
-            Usage: javadiff --classes DIR --old "pkg.Class#method" --new "pkg.Class#method" --arity N
-                            [--min INT] [--max INT] [--timeout-ms MS] [--out DIR]
-            Compare public static int methods with 1-3 int arguments in a trusted class directory.
-            Defaults: full signed int range, 10000 ms, build/diff. A candidate runs both classes in a JVM.
+            Usage: javadiff --old "pkg.Class#method" --new "pkg.Class#method" --arity N
+                            (--classes DIR | --old-classes DIR --new-classes DIR)
+                            [--min INT] [--max INT] [--timeout-ms MS] [--max-unroll N] [--out DIR]
+            Compare public static int methods with 1-3 int arguments in trusted class directories.
+            Defaults: full signed int range, 10000 ms, 32 back edges, build/diff. Candidates run in a JVM.
             Exit: 0 EQUIVALENT_IN_DOMAIN, 1 DIFFERENT, 2 ERROR, 3 UNKNOWN. --help shows this message.
             """;
-    private static final Set<String> OPTIONS = Set.of("--classes", "--old", "--new", "--arity",
-            "--min", "--max", "--timeout-ms", "--out");
+    private static final Set<String> OPTIONS = Set.of("--classes", "--old-classes", "--new-classes",
+            "--old", "--new", "--arity", "--min", "--max", "--timeout-ms", "--max-unroll", "--out");
 
     public static void main(String[] args) {
         System.exit(run(args));
@@ -43,13 +44,21 @@ public final class Main {
                     if (!OPTIONS.contains(key)) throw new IllegalArgumentException("unknown option " + key);
                     if (options.put(key, value(args, i)) != null) throw new IllegalArgumentException("duplicate " + key);
                 }
-                for (String key : new String[]{"--classes", "--old", "--new", "--arity"}) {
+                for (String key : new String[]{"--old", "--new", "--arity"}) {
                     if (!options.containsKey(key)) throw new IllegalArgumentException("missing " + key);
                 }
-                var spec = new Spec(options.get("--old"), options.get("--new"), number(options, "--arity", 0),
+                String shared = options.get("--classes");
+                String oldDir = options.getOrDefault("--old-classes", shared);
+                String newDir = options.getOrDefault("--new-classes", shared);
+                if (oldDir == null || newDir == null || shared != null && (options.containsKey("--old-classes")
+                        || options.containsKey("--new-classes"))) {
+                    throw new IllegalArgumentException("use either --classes or both --old-classes and --new-classes");
+                }
+                var spec = new Spec(oldDir, newDir, options.get("--old"), options.get("--new"),
+                        number(options, "--arity", 0),
                         number(options, "--min", Integer.MIN_VALUE), number(options, "--max", Integer.MAX_VALUE),
-                        number(options, "--timeout-ms", 10000));
-                result = new Analysis(Path.of(options.get("--classes")), spec).run();
+                        number(options, "--timeout-ms", 10000), number(options, "--max-unroll", Spec.DEFAULT_UNROLL));
+                result = new Analysis(spec).run();
             } catch (IllegalArgumentException e) {
                 result = new Result(ERROR, null, new Result.Stats(), e.getMessage(), null, null);
             }
@@ -98,6 +107,9 @@ public final class Main {
         stream.println(r.status() + (r.reason() == null ? "" : ": " + r.reason()));
         Spec spec = r.comparison();
         if (spec != null) {
+            if (!spec.oldClasses().equals(spec.newClasses())) {
+                stream.println("classes: " + spec.oldClasses() + " vs " + spec.newClasses());
+            }
             stream.printf("%s vs %s | %d int(s) in [%d,%d]%n", spec.oldMethod(), spec.newMethod(),
                     spec.arity(), spec.min(), spec.max());
         }
@@ -110,7 +122,10 @@ public final class Main {
             stream.println("test: " + out.resolve(r.testFile()));
         }
         var s = r.stats();
-        stream.printf("paths=%d/%d pairs=%d solverCalls=%d confirmed=%d/%d elapsed=%dms%n",
-                s.oldPaths, s.newPaths, s.pairs, s.solverCalls, s.confirmed, s.candidates, s.elapsedMs);
+        stream.printf("paths=%d/%d pairs=%d diffQueries=%d solverCalls=%d confirmed=%d/%d elapsed=%dms%n",
+                s.oldPaths, s.newPaths, s.pairs, s.diffQueries, s.solverCalls, s.confirmed, s.candidates, s.elapsedMs);
+        if (s.merges + s.loopSummaries + s.calls > 0) {
+            stream.printf("merges=%d loopSummaries=%d calls=%d%n", s.merges, s.loopSummaries, s.calls);
+        }
     }
 }

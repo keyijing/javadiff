@@ -25,7 +25,7 @@ public final class Experiment {
     record Case(String id, Spec spec, Result.Status expected, String oracle) {
         static Case parse(String line) {
             String[] c = line.split(",");
-            return new Case(c[0], new Spec(c[1], c[2], Integer.parseInt(c[3]), Integer.parseInt(c[4]),
+            return new Case(c[0], new Spec(DEMO, c[1], c[2], Integer.parseInt(c[3]), Integer.parseInt(c[4]),
                     Integer.parseInt(c[5]), BUDGET_MS), Result.Status.valueOf(c[6]), c[7]);
         }
     }
@@ -118,12 +118,12 @@ public final class Experiment {
         Path csv = OUTPUT.resolve("results.csv");
         int failures = 0;
         try (var writer = Files.newBufferedWriter(csv)) {
-            writer.write("id,expected,truth,status,ms,oldPaths,newPaths,pairs,solverCalls,candidates,confirmed,"
+            writer.write("id,expected,truth,status,ms,oldPaths,newPaths,pairs,diffQueries,solverCalls,merges,loopSummaries,calls,candidates,confirmed,"
                     + "input,oldValue,newValue,replayed,regression,random,samples,randomMs,randomInput,seed,budgetMs,issue\n");
             for (Case c : cases()) {
                 var runner = new Experiment(c.spec);
                 String truth = runner.truth(c);
-                Result r = new Analysis(DEMO, c.spec).run();
+                Result r = new Analysis(c.spec).run();
                 RandomRun random = runner.random();
                 Path out = OUTPUT.resolve(c.id);
                 Main.save(out, r);
@@ -136,7 +136,7 @@ public final class Experiment {
                     regression = "NOT_RUN";
                     try {
                         assertArrayEquals(new int[]{w.oldValue(), w.newValue()},
-                                Replay.run(DEMO, c.spec, w.input(), BUDGET_MS));
+                                Replay.run(c.spec, w.input(), BUDGET_MS));
                         replayed = "PASS";
                         regression = "FAIL";
                         verifyGenerated(out, r);
@@ -150,7 +150,8 @@ public final class Experiment {
                 }
                 if (!issue.isEmpty()) failures++;
                 String row = csv(c.id, c.expected, truth, r.status(), s.elapsedMs, s.oldPaths, s.newPaths, s.pairs,
-                        s.solverCalls, s.candidates, s.confirmed, w == null ? "" : input(w.input()),
+                        s.diffQueries, s.solverCalls, s.merges, s.loopSummaries, s.calls,
+                        s.candidates, s.confirmed, w == null ? "" : input(w.input()),
                         w == null ? "" : w.oldValue(), w == null ? "" : w.newValue(), replayed, regression,
                         random.result, random.samples, random.ms, random.input, SEED, BUDGET_MS,
                         issue.replaceAll("[,\\r\\n]", " "));

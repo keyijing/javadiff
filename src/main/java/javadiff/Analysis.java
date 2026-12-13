@@ -21,10 +21,9 @@ final class Analysis {
 
     @FunctionalInterface
     interface Replayer {
-        int[] run(Path classes, Spec spec, int[] input, int timeoutMs) throws Exception;
+        int[] run(Spec spec, int[] input, int timeoutMs) throws Exception;
     }
 
-    private final Path classes;
     private final Spec spec;
     private final Stats stats = new Stats();
     private final long start = System.nanoTime();
@@ -32,12 +31,11 @@ final class Analysis {
     private final Check check;
     private final Replayer replayer;
 
-    Analysis(Path classes, Spec spec) {
-        this(classes, spec, 4096, Solver::check, Replay::run);
+    Analysis(Spec spec) {
+        this(spec, 4096, Solver::check, Replay::run);
     }
 
-    Analysis(Path classes, Spec spec, int maxPaths, Check check, Replayer replayer) {
-        this.classes = classes;
+    Analysis(Spec spec, int maxPaths, Check check, Replayer replayer) {
         this.spec = spec;
         this.maxPaths = maxPaths;
         this.check = check;
@@ -48,9 +46,16 @@ final class Analysis {
         var oldPaths = new ArrayList<ReturnPath>();
         var newPaths = new ArrayList<ReturnPath>();
         try {
-            if (!Files.isDirectory(classes)) throw new IllegalArgumentException("--classes is not a directory: " + classes);
-            Target oldTarget = Target.load(classes, spec.oldMethod(), spec.arity());
-            Target newTarget = Target.load(classes, spec.newMethod(), spec.arity());
+            Path oldDir = Path.of(spec.oldClasses());
+            Path newDir = Path.of(spec.newClasses());
+            for (Path dir : new Path[]{oldDir, newDir}) {
+                if (!Files.isDirectory(dir)) throw new IllegalArgumentException("--classes is not a directory: " + dir);
+            }
+            if (spec.oldMethod().equals(spec.newMethod()) && Files.isSameFile(oldDir, newDir)) {
+                throw new IllegalArgumentException("choose two different methods or class directories");
+            }
+            Target oldTarget = Target.load(oldDir, spec.oldMethod(), spec.arity());
+            Target newTarget = Target.load(newDir, spec.newMethod(), spec.arity());
             remainingMs();
             try (Context ctx = context()) {
                 var inputs = new BitVecExpr[spec.arity()];
@@ -62,27 +67,31 @@ final class Analysis {
                             ctx.mkBVSLE(x, ctx.mkBV(spec.max(), 32))});
                 }
 
-                var executor = new SymbolicExecutor(ctx, q -> satisfiable(ctx, solver, q), maxPaths);
-                executor.explore(oldTarget, inputs, oldPaths);
-                executor.explore(newTarget, inputs, newPaths);
+                var executor = new SymbolicExecutor(ctx, q -> satisfiable(ctx, solver, q), this::remainingMs,
+                        stats, maxPaths, spec.maxUnroll());
+                var a = executor.explore(oldTarget, inputs, oldPaths);
+                var b = executor.explore(newTarget, inputs, newPaths);
                 String limit = executor.limitReason();
-                for (var a : oldPaths) {
-                    for (var b : newPaths) {
-                        BoolExpr differs = ctx.mkNot(ctx.mkEq(a.value(), b.value()));
-                        boolean found = satisfiable(ctx, solver, ctx.mkAnd(a.condition(), b.condition(), differs));
-                        stats.pairs++;
-                        if (!found) continue;
-                        stats.candidates++;
-                        Model model = solver.getModel();
-                        int[] input = Arrays.stream(inputs).mapToInt(x -> value(model, x)).toArray();
-                        Witness witness = confirm(input, value(model, a.value()), value(model, b.value()),
-                                a, b, newTarget.javaCall());
-                        stats.confirmed++;
-                        return new Result(DIFFERENT, spec, stats, limit, witness, Regression.filename(spec));
-                    }
+                BoolExpr covered = ctx.mkAnd(a.condition(), b.condition());
+                BoolExpr differs = ctx.mkNot(ctx.mkEq(a.value(), b.value()));
+                Params simplify = ctx.mkParams();
+                simplify.add("bv_ite2id", true);
+                differs = (BoolExpr) differs.simplify(simplify);
+                stats.diffQueries++;
+                boolean found = satisfiable(ctx, solver, ctx.mkAnd(covered, differs));
+                stats.pairs = oldPaths.size() * newPaths.size();
+                if (found) {
+                    stats.candidates++;
+                    Model model = solver.getModel();
+                    int[] input = Arrays.stream(inputs).mapToInt(x -> value(model, x)).toArray();
+                    Witness witness = confirm(input, model, a, b, newTarget.javaCall());
+                    stats.confirmed++;
+                    return new Result(DIFFERENT, spec, stats, limit, witness, Regression.filename(spec));
                 }
-                remainingMs();
                 if (limit != null) throw new Incomplete(limit);
+                if (satisfiable(ctx, solver, ctx.mkNot(covered))) {
+                    throw new Incomplete("some inputs are not covered by both return summaries");
+                }
                 return new Result(EQUIVALENT_IN_DOMAIN, spec, stats, null, null, null);
             }
         } catch (Incomplete e) {
@@ -122,15 +131,16 @@ final class Analysis {
         };
     }
 
-    private Witness confirm(int[] input, int oldPrediction, int newPrediction,
-                            ReturnPath a, ReturnPath b, String newCall) {
+    private Witness confirm(int[] input, Model model, ReturnPath a, ReturnPath b, String newCall) {
+        int oldPrediction = value(model, a.value());
+        int newPrediction = value(model, b.value());
         for (int x : input) {
             if (x < spec.min() || x > spec.max()) throw new Incomplete("model outside input domain");
         }
         int[] actual;
         int timeout = remainingMs();
         try {
-            actual = replayer.run(classes, spec, input, timeout);
+            actual = replayer.run(spec, input, timeout);
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new Incomplete("replay failed for " + Arrays.toString(input) + ": " + e);
@@ -140,7 +150,7 @@ final class Analysis {
             throw new Incomplete("replay mismatch for " + Arrays.toString(input) + ": predicted ["
                     + oldPrediction + ", " + newPrediction + "], JVM " + Arrays.toString(actual));
         }
-        return new Witness(input, actual[0], actual[1], a.trace(), b.trace(), newCall);
+        return new Witness(input, actual[0], actual[1], a.trace().render(model), b.trace().render(model), newCall);
     }
 
     private static int value(Model model, BitVecExpr expr) {

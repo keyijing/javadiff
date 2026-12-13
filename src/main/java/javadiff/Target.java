@@ -2,6 +2,7 @@ package javadiff;
 
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 
 import javax.lang.model.SourceVersion;
@@ -14,7 +15,7 @@ import java.nio.file.Path;
 
 import static org.objectweb.asm.Opcodes.*;
 
-record Target(String signature, String javaCall, MethodNode code) {
+record Target(Path classes, String signature, String javaCall, MethodNode code) {
     static Target load(Path classes, String selector, int arity) throws IOException, ClassNotFoundException {
         String[] parts = selector.split("#", -1);
         if (parts.length != 2 || !SourceVersion.isName(parts[0]) ||
@@ -40,8 +41,7 @@ record Target(String signature, String javaCall, MethodNode code) {
             javaCall = type.getCanonicalName() + "." + parts[1];
         }
 
-        var node = new ClassNode();
-        new ClassReader(Files.readAllBytes(file)).accept(node, ClassReader.SKIP_FRAMES);
+        ClassNode node = read(file);
         String descriptor = "(" + "I".repeat(arity) + ")I";
         String signature = selector + descriptor;
         boolean found = false;
@@ -50,9 +50,36 @@ record Target(String signature, String javaCall, MethodNode code) {
             found = true;
             if (!method.desc.equals(descriptor)) continue;
             if ((method.access & (ACC_PUBLIC | ACC_STATIC)) != (ACC_PUBLIC | ACC_STATIC)) break;
-            return new Target(signature, javaCall, method);
+            return new Target(classes, signature, javaCall, method);
         }
         throw new IllegalArgumentException(found ? "expected public static int method " + signature
                 : "method not found: " + selector);
+    }
+
+    Target helper(MethodInsnNode call) {
+        String owner = call.owner.replace('/', '.');
+        String name = owner + "#" + call.name + call.desc;
+        String resource = call.owner + ".class";
+        if (SourceVersion.isName(owner) && call.desc.matches("\\(I*\\)I")
+                && ClassLoader.getPlatformClassLoader().getResource(resource) == null) {
+            try {
+                ClassNode node = read(classes.resolve(resource));
+                for (MethodNode method : node.methods) {
+                    if (node.name.equals(call.owner) && method.name.equals(call.name)
+                            && method.desc.equals(call.desc) && (method.access & ACC_STATIC) != 0) {
+                        return new Target(classes, name, owner + "." + method.name, method);
+                    }
+                }
+            } catch (IOException e) {
+                throw new Incomplete("cannot read static callee " + name + ": " + e);
+            }
+        }
+        throw new Incomplete("unsupported static call " + name);
+    }
+
+    private static ClassNode read(Path file) throws IOException {
+        var node = new ClassNode();
+        new ClassReader(Files.readAllBytes(file)).accept(node, ClassReader.SKIP_FRAMES);
+        return node;
     }
 }

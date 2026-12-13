@@ -2,14 +2,17 @@ package demo;
 
 public class Shipping {
     public static int feeOld(int x) {
-        return x >= 100 ? 0 : 8;
+        if (x >= 100) return 0;
+        return 8;
     }
 
     public static int feeNew(int x) {
-        return x > 100 ? 0 : 8;
+        if (x > 100) return 0;
+        return 8;
     }
 
     public static int feeRewrite(int x) {
-        return x < 100 ? 8 : 0;
+        if (x < 100) return 8;
+        return 0;
     }
 }
