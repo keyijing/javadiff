@@ -83,7 +83,8 @@ final class TestSupport {
         byte[] original = Files.readAllBytes(DEMO.resolve(classFile));
         installMethod(original, target[1], target[1], isolatedClass);
         compile(dir, out.resolve(result.testFile()), dir + File.pathSeparator + JUNIT);
-        String testClass = target[0].substring(0, target[0].lastIndexOf('.') + 1) + "JavaDiffRegressionTest";
+        String testClass = target[0].substring(0, target[0].lastIndexOf('.') + 1)
+                + result.testFile().replace(".java", "");
         var command = List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-jar", JUNIT.toString(), "execute", "--class-path", dir.toString(), "--select-class", testClass,
                 "--details=summary", "--disable-banner", "--disable-ansi-colors");

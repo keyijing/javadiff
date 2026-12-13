@@ -59,8 +59,8 @@ class CliTest {
         assertEquals(2, Main.run("--classes", out.resolve("absent").toString(), "--arity", "1",
                 "--old", "A#a", "--new", "A#b", "--out", out.toString()));
         assertTrue(read(out).reason().contains("--classes"));
-        assertEquals(2, Main.run("--invalid"));
-        assertEquals(2, Main.run("--arity"));
+        assertEquals(2, Main.run("--invalid", "--out", out.toString()));
+        assertEquals(2, Main.run("--out", out.toString(), "--arity"));
         assertEquals(0, Main.run("--help"));
     }
 

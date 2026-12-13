@@ -166,4 +166,35 @@ class AnalysisTest {
         for (int n : w.input()) assertTrue(n >= -200 && n <= -100);
         assertEquals(w.input()[0], w.oldValue());
     }
+
+    @Test void regressionClassNameAndInvalidRerun(@TempDir Path dir) throws Exception {
+        String source = "public class JavaDiffRegressionTest {"
+                + " public static int a(int x) { return x; } public static int b(int x) { return -x; }}";
+        Path file = Files.writeString(dir.resolve(Regression.FILE), source);
+        compile(dir, file, dir.toString());
+        var r = compare(dir, "JavaDiffRegressionTest#a", "JavaDiffRegressionTest#b", 1, -3, -1, DIFFERENT);
+        Main.save(dir, r);
+        assertNotEquals(Regression.FILE, r.testFile());
+        compile(dir, dir.resolve(r.testFile()), dir + java.io.File.pathSeparator + JUNIT);
+        assertEquals(2, Main.run("--invalid", "--out", dir.toString()));
+        assertEquals(ERROR, read(dir).status());
+        assertFalse(Files.exists(dir.resolve(r.testFile())));
+        assertEquals(source, Files.readString(file));
+    }
+
+    @Test void publicNestedClass(@TempDir Path dir) throws Exception {
+        var file = Files.writeString(dir.resolve("Enclosing.java"), """
+                public class Enclosing {
+                    public static class Nested {
+                        public static int a(int x) { return x; }
+                        public static int b(int x) { return 1; }
+                    }
+                }
+                """);
+        compile(dir, file, dir.toString());
+        var r = compare(dir, "Enclosing$Nested#a", "Enclosing$Nested#b", 1, 2, 2, DIFFERENT);
+        assertEquals("Enclosing.Nested.b", r.counterexample().newCall());
+        Main.save(dir, r);
+        compile(dir, dir.resolve(r.testFile()), dir + java.io.File.pathSeparator + JUNIT);
+    }
 }

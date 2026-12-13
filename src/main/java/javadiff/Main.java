@@ -33,18 +33,16 @@ public final class Main {
             return 0;
         }
         try {
-            Map<String, String> options = new HashMap<>();
-            for (int i = 0; i < args.length; i += 2) {
-                String key = args[i];
-                if (!OPTIONS.contains(key)) throw new IllegalArgumentException("unknown option " + key);
-                if (i + 1 == args.length || args[i + 1].startsWith("--") || args[i + 1].isBlank()) {
-                    throw new IllegalArgumentException("missing value for " + key);
-                }
-                if (options.put(key, args[i + 1]) != null) throw new IllegalArgumentException("duplicate " + key);
-            }
-            Path out = Path.of(options.getOrDefault("--out", "build/diff"));
+            int index = Arrays.asList(args).indexOf("--out");
+            Path out = Path.of(index < 0 ? "build/diff" : value(args, index));
             Result result;
             try {
+                Map<String, String> options = new HashMap<>();
+                for (int i = 0; i < args.length; i += 2) {
+                    String key = args[i];
+                    if (!OPTIONS.contains(key)) throw new IllegalArgumentException("unknown option " + key);
+                    if (options.put(key, value(args, i)) != null) throw new IllegalArgumentException("duplicate " + key);
+                }
                 for (String key : new String[]{"--classes", "--old", "--new", "--arity"}) {
                     if (!options.containsKey(key)) throw new IllegalArgumentException("missing " + key);
                 }
@@ -64,6 +62,13 @@ public final class Main {
         }
     }
 
+    private static String value(String[] args, int i) {
+        if (i + 1 == args.length || args[i + 1].startsWith("--") || args[i + 1].isBlank()) {
+            throw new IllegalArgumentException("missing value for " + args[i]);
+        }
+        return args[i + 1];
+    }
+
     private static int number(Map<String, String> options, String key, int fallback) {
         if (!options.containsKey(key)) return fallback;
         try {
@@ -75,16 +80,15 @@ public final class Main {
 
     static void save(Path out, Result result) throws IOException {
         Files.createDirectories(out);
-        Path test = out.resolve(Regression.FILE);
-        if (Files.exists(test)) {
-            if (!Files.readString(test).startsWith(Regression.HEADER)) {
-                throw new IOException("refusing to overwrite unrelated file " + test);
-            }
-            Files.delete(test);
+        for (String file : Regression.FILES) {
+            Path test = out.resolve(file);
+            if (!Files.exists(test)) continue;
+            if (Files.readString(test).startsWith(Regression.HEADER)) Files.delete(test);
+            else if (file.equals(result.testFile())) throw new IOException("refusing to overwrite " + test);
         }
         Path json = out.resolve("result.json");
         Files.deleteIfExists(json);
-        if (result.status() == DIFFERENT) Files.writeString(test, Regression.source(result));
+        if (result.status() == DIFFERENT) Files.writeString(out.resolve(result.testFile()), Regression.source(result));
         var gson = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
         Files.writeString(json, gson.toJson(result) + "\n");
     }

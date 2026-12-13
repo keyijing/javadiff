@@ -13,9 +13,9 @@ sourceSets {
     examples { java.srcDirs = ['examples'] }
 }
 
-def os = System.getProperty('os.name').toLowerCase()
-def ext = os.contains('win') ? 'dll' : os.contains('mac') ? 'dylib' : 'so'
-def arch = System.getProperty('os.arch') in ['amd64', 'x86_64'] ? 'x64' : 'arm64'
+def ext = System.mapLibraryName('z3').tokenize('.').last()
+def arch = [amd64: 'x64', x86_64: 'x64', aarch64: 'arm64', arm64: 'arm64'][System.getProperty('os.arch')]
+if (!arch || !(ext in ['dll', 'so', 'dylib'])) throw new GradleException('Z3 requires x64 or ARM64 on Windows, Linux or macOS')
 def z3 = 'org.sosy-lab:javasmt-solver-z3:4.15.4'
 configurations { z3Native }
 

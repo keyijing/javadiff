@@ -68,15 +68,16 @@ final class Analysis {
                 for (var a : oldPaths) {
                     for (var b : newPaths) {
                         BoolExpr differs = ctx.mkNot(ctx.mkEq(a.value(), b.value()));
+                        boolean found = satisfiable(ctx, solver, ctx.mkAnd(a.condition(), b.condition(), differs));
                         stats.pairs++;
-                        if (!satisfiable(ctx, solver, ctx.mkAnd(a.condition(), b.condition(), differs))) continue;
+                        if (!found) continue;
                         stats.candidates++;
                         Model model = solver.getModel();
                         int[] input = Arrays.stream(inputs).mapToInt(x -> value(model, x)).toArray();
                         Witness witness = confirm(input, value(model, a.value()), value(model, b.value()),
                                 a, b, newTarget.javaCall());
                         stats.confirmed++;
-                        return new Result(DIFFERENT, spec, stats, null, witness, Regression.FILE);
+                        return new Result(DIFFERENT, spec, stats, null, witness, Regression.filename(spec));
                     }
                 }
                 remainingMs();
@@ -111,9 +112,12 @@ final class Analysis {
         solver.setParameters(params);
         stats.solverCalls++;
         Status status = check.solve(solver, query);
-        if (status == Status.UNKNOWN) throw new Incomplete("solver UNKNOWN: " + solver.getReasonUnknown());
         remainingMs();
-        return status == Status.SATISFIABLE;
+        return switch (status) {
+            case SATISFIABLE -> true;
+            case UNSATISFIABLE -> false;
+            case UNKNOWN -> throw new Incomplete("solver UNKNOWN: " + solver.getReasonUnknown());
+        };
     }
 
     private Witness confirm(int[] input, int oldPrediction, int newPrediction,
