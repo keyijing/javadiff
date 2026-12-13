@@ -9,26 +9,35 @@ import org.objectweb.asm.util.Printer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Predicate;
 
 import static org.objectweb.asm.Opcodes.*;
 
 /** Depth-first traversal of the bytecode CFG. A frame owns its stack and local slots. */
 final class SymbolicExecutor {
+    private static final int MAX_BACK_EDGES = 32;
+
     record ReturnPath(BoolExpr condition, BitVecExpr value, List<String> trace) {}
 
     private record Frame(int pc, BitVecExpr[] locals, ArrayDeque<BitVecExpr> stack,
-                         BoolExpr condition, List<String> trace) {}
+                         BoolExpr condition, List<String> trace, int backEdges) {}
 
     private final Context ctx;
     private final Predicate<BoolExpr> feasible;
     private final int maxPaths;
+    private final Set<String> truncated = new LinkedHashSet<>();
 
     SymbolicExecutor(Context ctx, Predicate<BoolExpr> feasible, int maxPaths) {
         this.ctx = ctx;
         this.feasible = feasible;
         this.maxPaths = maxPaths;
+    }
+
+    String limitReason() {
+        return truncated.isEmpty() ? null : "back edge limit " + MAX_BACK_EDGES + " at " + String.join(", ", truncated);
     }
 
     void explore(Target target, BitVecExpr[] inputs, List<ReturnPath> paths) {
@@ -42,16 +51,18 @@ final class SymbolicExecutor {
         for (int i = 0; i < code.size(); i++) {
             if (code.get(i) instanceof LineNumberNode mark) line = mark.line;
             lines[i] = line;
-            if (code.get(i) instanceof JumpInsnNode jump && code.indexOf(jump.label) <= i) {
-                throw new Incomplete(target.signature() + ": loop/back edge at @" + i);
-            }
         }
 
         var work = new ArrayDeque<Frame>();
         work.push(new Frame(0, Arrays.copyOf(inputs, method.maxLocals), new ArrayDeque<>(),
-                ctx.mkTrue(), new ArrayList<>()));
+                ctx.mkTrue(), new ArrayList<>(), 0));
         while (!work.isEmpty()) {
             Frame f = work.pop();
+            if (f.backEdges > MAX_BACK_EDGES) {
+                // Keep searching the other paths for witnesses, but never certify equality.
+                truncated.add(target.signature() + " @" + f.pc);
+                continue;
+            }
             var stack = f.stack;
             var locals = f.locals;
             execution:
@@ -83,7 +94,11 @@ final class SymbolicExecutor {
                         var left = stack.pop();
                         stack.push(op == IADD ? ctx.mkBVAdd(left, right) : ctx.mkBVSub(left, right));
                     }
-                    case GOTO -> pc = code.indexOf(((JumpInsnNode) insn).label) - 1;
+                    case GOTO -> {
+                        int to = code.indexOf(((JumpInsnNode) insn).label);
+                        work.push(new Frame(to, locals, stack, f.condition, f.trace, f.backEdges + (to <= pc ? 1 : 0)));
+                        break execution;
+                    }
                     case IRETURN -> {
                         if (paths.size() >= maxPaths) {
                             throw new Incomplete(target.signature() + ": path limit " + maxPaths);
@@ -100,22 +115,25 @@ final class SymbolicExecutor {
                         if (f.trace.size() >= 512) throw new Incomplete("branch depth limit 512 at " + site);
                         var right = op >= IF_ICMPEQ ? stack.pop() : ctx.mkBV(0, 32);
                         BoolExpr jump = compare(op, stack.pop(), right);
-                        branch(work, f, pc + 1, ctx.mkNot(jump), site + " fall-through");
-                        branch(work, f, code.indexOf(((JumpInsnNode) insn).label), jump, site + " jump");
+                        branch(work, f, pc, pc + 1, ctx.mkNot(jump), site + " fall-through");
+                        branch(work, f, pc, code.indexOf(((JumpInsnNode) insn).label), jump, site + " jump");
                         break execution;
                     }
                 }
             }
         }
-        if (paths.isEmpty()) throw new Incomplete(target.signature() + ": no normal return");
+        if (paths.isEmpty()) {
+            throw new Incomplete(truncated.isEmpty() ? target.signature() + ": no normal return" : limitReason());
+        }
     }
 
-    private void branch(ArrayDeque<Frame> work, Frame f, int pc, BoolExpr edge, String step) {
+    private void branch(ArrayDeque<Frame> work, Frame f, int from, int to, BoolExpr edge, String step) {
         BoolExpr condition = ctx.mkAnd(f.condition, edge);
         if (!feasible.test(condition)) return;
         var trace = new ArrayList<>(f.trace);
         trace.add(step);
-        work.push(new Frame(pc, f.locals.clone(), new ArrayDeque<>(f.stack), condition, trace));
+        work.push(new Frame(to, f.locals.clone(), new ArrayDeque<>(f.stack), condition, trace,
+                f.backEdges + (to <= from ? 1 : 0)));
     }
 
     private BoolExpr compare(int op, BitVecExpr a, BitVecExpr b) {

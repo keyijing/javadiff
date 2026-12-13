@@ -65,6 +65,7 @@ final class Analysis {
                 var executor = new SymbolicExecutor(ctx, q -> satisfiable(ctx, solver, q), maxPaths);
                 executor.explore(oldTarget, inputs, oldPaths);
                 executor.explore(newTarget, inputs, newPaths);
+                String limit = executor.limitReason();
                 for (var a : oldPaths) {
                     for (var b : newPaths) {
                         BoolExpr differs = ctx.mkNot(ctx.mkEq(a.value(), b.value()));
@@ -77,10 +78,11 @@ final class Analysis {
                         Witness witness = confirm(input, value(model, a.value()), value(model, b.value()),
                                 a, b, newTarget.javaCall());
                         stats.confirmed++;
-                        return new Result(DIFFERENT, spec, stats, null, witness, Regression.filename(spec));
+                        return new Result(DIFFERENT, spec, stats, limit, witness, Regression.filename(spec));
                     }
                 }
                 remainingMs();
+                if (limit != null) throw new Incomplete(limit);
                 return new Result(EQUIVALENT_IN_DOMAIN, spec, stats, null, null, null);
             }
         } catch (Incomplete e) {

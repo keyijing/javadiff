@@ -22,6 +22,10 @@ public class Fixtures {
     public static int divide(int x) { return 100 / x; }
     public static int call(int x) { return identity(x); }
     public static int loop(int x) { while (x < 10) x++; return x; }
+    public static int floorTen(int x) { return x < 10 ? 10 : x; }
+    public static int countdown(int x) { do { x--; } while (x > 0); return x; }
+    public static int zero(int x) { return 0; }
+    public static int forever(int x) { while (true) {} }
     public static int load(int x) { return global + x; }
     public static int global;
     public static int wrong(long x) { return 0; }

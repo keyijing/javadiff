@@ -87,12 +87,30 @@ class AnalysisTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"multiply", "divide", "call", "loop", "load"})
+    @ValueSource(strings = {"multiply", "divide", "call", "load"})
     void t09_unsupported(String name) {
         var r = compare(FIXTURES, F + "identity", F + name, 1, MIN_VALUE, MAX_VALUE, UNKNOWN);
         assertTrue(r.reason().contains(name) && r.reason().contains("@"), r.reason());
         assertEquals(1, r.stats().oldPaths);
         assertEquals(0, r.stats().pairs);
+    }
+
+    @Test void loopBoundAndPartialCounterexample(@TempDir Path dir) throws Exception {
+        compare(FIXTURES, F + "floorTen", F + "loop", 1, -22, 10, EQUIVALENT_IN_DOMAIN);
+        var partial = compare(FIXTURES, F + "identity", F + "loop", 1, MIN_VALUE, MAX_VALUE, DIFFERENT);
+        assertTrue(partial.reason().contains("back edge limit"));
+        assertTrue(partial.counterexample().input()[0] < 10);
+        assertEquals(10, partial.counterexample().newValue());
+        Main.save(dir, partial);
+        var unknown = compare(FIXTURES, F + "floorTen", F + "loop", 1, -23, 10, UNKNOWN);
+        checkUnknown(dir, unknown, "back edge limit");
+        assertEquals(33, unknown.stats().newPaths);
+        compare(FIXTURES, F + "identity", F + "forever", 1, 0, 0, UNKNOWN);
+    }
+
+    @Test void conditionalBackEdge() {
+        compare(FIXTURES, F + "countdown", F + "zero", 1, 33, 33, EQUIVALENT_IN_DOMAIN);
+        compare(FIXTURES, F + "countdown", F + "zero", 1, 34, 34, UNKNOWN);
     }
 
     @Test void t09_incompleteSearch(@TempDir Path out) throws Exception {

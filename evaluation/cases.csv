@@ -19,3 +19,9 @@ id,oldMethod,newMethod,arity,min,max,expected,oracle
 09E,demo.Rules#credit,demo.Rules#capped,3,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
 10D,demo.Rules#transfer,demo.Rules#positiveOnly,2,-2147483648,2147483647,DIFFERENT,-1 -1
 10E,demo.Rules#transfer,demo.Rules#byDifference,2,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
+11D,demo.LibraryCases#validSlice,demo.LibraryCases#addFirst,3,-2147483648,2147483647,DIFFERENT,2147483647 1 2147483647
+11E,demo.LibraryCases#validSlice,demo.LibraryCases#checkEnd,3,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
+12D,demo.LibraryCases#capacity,demo.LibraryCases#growOnEqual,2,0,1024,DIFFERENT,enumerate
+12E,demo.LibraryCases#capacity,demo.LibraryCases#growIfNeeded,2,0,1024,EQUIVALENT_IN_DOMAIN,enumerate
+13D,demo.LibraryCases#retryDelay,demo.LibraryCases#extraRetry,1,-2,10,DIFFERENT,enumerate
+13E,demo.LibraryCases#retryDelay,demo.LibraryCases#stopAtCap,1,-2,10,EQUIVALENT_IN_DOMAIN,enumerate
