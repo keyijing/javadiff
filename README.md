@@ -12,24 +12,24 @@
 
 ```text
 JavaDiff/
-├── build.gradle                         # Gradle 构建脚本（固定依赖与跨平台 Z3 原生库打包）
+├── build.gradle                         # Gradle 构建脚本
 ├── settings.gradle                      # 项目名称配置
 ├── gradlew / gradlew.bat                # Gradle Wrapper 9.7.1 启动脚本
 ├── gradle/wrapper/                      # Wrapper 配置与 SHA-256 校验信息
 ├── README.md                            # 使用指南、CLI 参考与复现说明
 ├── report/
-│   ├── report.tex                       # 北京大学《软件分析技术》课程项目报告（LaTeX 源码）
+│   ├── report.tex                       # 课程项目报告 LaTeX 源码
 │   ├── report.pdf                       # 编译后的课程项目报告 PDF
 │   └── Makefile                         # Linux 下 XeLaTeX 编译脚本
 ├── src/
-│   ├── main/java/javadiff/              # 核心源码（14 个模块：多类型、数组符号堆、循环摘要、Z3 求解、常驻回放池、测试生成与 CLI）
-│   └── test/java/javadiff/              # 自动化验收与扩展测试（107 个测试实例）、测试固件与双基线评测驱动
+│   ├── main/java/javadiff/              # 核心源码
+│   └── test/java/javadiff/              # 自动化验收与测试工具
 ├── examples/
-│   ├── demo/                            # 单类路径示例与 30 组评测基础方法（同目录不同方法名，供 --classes 使用）
-│   └── versions/                        # 双构建目录同名类示例（old/ 与 new/ 同含 store.Pricing，供 --old-classes/--new-classes 使用）
+│   ├── demo/                            # 单类路径示例与 30 组评测基础方法
+│   └── versions/                        # 双构建目录示例
 └── evaluation/
-    ├── cases.csv                        # 30 组共 60 对评测用例清单（含 int/long/byte/char/boolean、一维数组与 void 入口）
-    └── results.csv                      # 报告引用的逐例归档评测结果
+    ├── cases.csv                        # 30 组共 60 对评测用例清单
+    └── results.csv                      # 逐例归档评测结果
 ```
 
 ## 构建与运行（Linux 环境）
