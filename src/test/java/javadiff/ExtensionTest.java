@@ -113,8 +113,8 @@ class ExtensionTest {
     }
 
     @Test void arraySemanticsAliasingAndRegression(@TempDir Path dir) throws Exception {
-        compareSig(CLASSES, F + "aliasWriteA", F + "aliasWriteB", null, EQUIVALENT_IN_DOMAIN);
-        compareSig(CLASSES, F + "conditionalArrayStoreA", F + "conditionalArrayStoreB", null, EQUIVALENT_IN_DOMAIN);
+        compareSig(CLASSES, F + "aliasWriteA", F + "aliasWriteMutEq", null, EQUIVALENT_IN_DOMAIN);
+        compareSig(CLASSES, F + "conditionalArrayStoreA", F + "conditionalArrayStoreEq", null, EQUIVALENT_IN_DOMAIN);
         compareSig(CLASSES, F + "byteArrFlipA", F + "byteArrFlipB", null, EQUIVALENT_IN_DOMAIN);
         compareSig(CLASSES, F + "boolNotA", F + "boolNotB", null, EQUIVALENT_IN_DOMAIN);
         // Potential out-of-bounds read blocks EQUIVALENT_IN_DOMAIN
@@ -128,6 +128,116 @@ class ExtensionTest {
         var r = read(dir);
         assertEquals(DIFFERENT, r.status());
         verifyGenerated(dir, r);
+    }
+
+    @Test void inputArrayMutationWithSameReturnValue(@TempDir Path dir) throws Exception {
+        // Same int return value, but aliasWriteA mutates a[0] in place while aliasWriteB does not.
+        Path out1 = dir.resolve("alias");
+        assertEquals(1, Main.run("--classes", CLASSES.toString(),
+                "--old", F + "aliasWriteA", "--new", F + "aliasWriteB",
+                "--max-array-len", "4", "--out", out1.toString()));
+        var r1 = read(out1);
+        assertEquals(DIFFERENT, r1.status());
+        var w1 = r1.counterexample();
+        assertEquals(w1.oldValue(), w1.newValue());
+        assertNotNull(w1.arrayDiffs());
+        assertEquals(1, w1.arrayDiffs().size());
+        assertEquals(0, w1.arrayDiffs().get(0).paramIndex());
+        verifyGenerated(out1, r1);
+
+        // Conditional in-place mutation on one of two input arrays with equal return value.
+        Path out2 = dir.resolve("cond");
+        assertEquals(1, Main.run("--classes", CLASSES.toString(),
+                "--old", F + "conditionalArrayStoreA", "--new", F + "conditionalArrayStoreB",
+                "--max-array-len", "3", "--out", out2.toString()));
+        var r2 = read(out2);
+        assertEquals(DIFFERENT, r2.status());
+        assertEquals(r2.counterexample().oldValue(), r2.counterexample().newValue());
+        assertNotNull(r2.counterexample().arrayDiffs());
+        verifyGenerated(out2, r2);
+    }
+
+    @Test void voidEntryMethodsWithArrayParameters(@TempDir Path dir) throws Exception {
+        // Equivalent in-place reversal (via private void swap helper vs inline loop)
+        compareSig(CLASSES, F + "reverseInPlace", F + "directReverseInPlace", "(int[])void", EQUIVALENT_IN_DOMAIN);
+        compareSig(CLASSES, F + "reverseInPlace", F + "directReverseInPlace", "([I)V", EQUIVALENT_IN_DOMAIN);
+
+        // Buggy in-place reversal detected and verified with standalone JUnit 5 test
+        Path revOut = dir.resolve("rev");
+        assertEquals(1, Main.run("--classes", CLASSES.toString(),
+                "--old", F + "reverseInPlace", "--new", F + "brokenReverseInPlace",
+                "--max-array-len", "5", "--out", revOut.toString()));
+        var rev = read(revOut);
+        assertEquals(DIFFERENT, rev.status());
+        assertEquals("void", rev.counterexample().oldValue());
+        assertEquals("void", rev.counterexample().newValue());
+        assertEquals(1, rev.counterexample().arrayDiffs().size());
+        verifyGenerated(revOut, rev);
+
+        // Multi-witness void entry with --sig "(int[],int)void"
+        Path clampOut = dir.resolve("clamp");
+        assertEquals(1, Main.run("--classes", CLASSES.toString(),
+                "--old", F + "clampInPlace", "--new", F + "brokenClampInPlace",
+                "--sig", "(int[],int)void", "--min", "0", "--max", "10",
+                "--max-array-len", "3", "--max-witnesses", "2", "--out", clampOut.toString()));
+        var clamp = read(clampOut);
+        assertEquals(DIFFERENT, clamp.status());
+        assertEquals(2, clamp.counterexamples().size());
+        assertEquals(2, clamp.counterexamples().stream().map(Result.Witness::input).distinct().count());
+        verifyGenerated(clampOut, clamp);
+
+        // Sub-word byte[] in-place void method (equivalent and different)
+        compareSig(CLASSES, F + "flipBytesInPlace", F + "flipBytesInPlaceEq", null, EQUIVALENT_IN_DOMAIN);
+        Path byteOut = dir.resolve("byte");
+        assertEquals(1, Main.run("--classes", CLASSES.toString(),
+                "--old", F + "flipBytesInPlace", "--new", F + "flipBytesInPlaceBug",
+                "--max-array-len", "4", "--out", byteOut.toString()));
+        verifyGenerated(byteOut, read(byteOut));
+
+        // Multiple mutated array parameters in one void method
+        Path multiArrOut = dir.resolve("swap2");
+        assertEquals(1, Main.run("--classes", CLASSES.toString(),
+                "--old", F + "swapFirstTwoArrays", "--new", F + "brokenSwapFirstTwoArrays",
+                "--max-array-len", "3", "--out", multiArrOut.toString()));
+        var swap2 = read(multiArrOut);
+        assertEquals(DIFFERENT, swap2.status());
+        assertEquals(1, swap2.counterexample().arrayDiffs().size()); // arg[1] differs (b[0] overwritten with b[0])
+        assertEquals(1, swap2.counterexample().arrayDiffs().get(0).paramIndex());
+        verifyGenerated(multiArrOut, swap2);
+
+        // Void entry method without any array parameter must be rejected as ERROR
+        compareSig(CLASSES, F + "voidNoArrayA", F + "voidNoArrayB", null, ERROR);
+        compareSig(CLASSES, F + "voidNoArrayA", F + "voidNoArrayB", "(int)void", ERROR);
+    }
+
+    @Test void arrayMutationEdgeCases(@TempDir Path dir) throws Exception {
+        // Both input arrays mutated differently -> 2 ArrayDiff entries and 2 assertArrayEquals checks
+        Path bothOut = dir.resolve("both");
+        assertEquals(1, Main.run("--classes", CLASSES.toString(),
+                "--old", F + "mutateBothOld", "--new", F + "mutateBothNew",
+                "--max-array-len", "2", "--out", bothOut.toString()));
+        var both = read(bothOut);
+        assertEquals(DIFFERENT, both.status());
+        assertEquals(2, both.counterexample().arrayDiffs().size());
+        verifyGenerated(bothOut, both);
+
+        // OOB write risk on void method must block EQUIVALENT_IN_DOMAIN
+        var unsafe = compareSig(CLASSES, F + "safeSetZero", F + "unsafeSetZero", null, UNKNOWN);
+        assertTrue(unsafe.reason().contains("out of bounds"), unsafe.reason());
+
+        // Read-only void methods over array are equivalent
+        compareSig(CLASSES, F + "noopArrA", F + "noopArrB", null, EQUIVALENT_IN_DOMAIN);
+
+        // Identical returned int[] copy, but new version corrupts input array in place
+        Path corruptOut = dir.resolve("corrupt");
+        assertEquals(1, Main.run("--classes", CLASSES.toString(),
+                "--old", F + "copyOnly", "--new", F + "copyAndCorruptInput",
+                "--max-array-len", "4", "--out", corruptOut.toString()));
+        var corrupt = read(corruptOut);
+        assertEquals(DIFFERENT, corrupt.status());
+        assertEquals(corrupt.counterexample().oldValue(), corrupt.counterexample().newValue());
+        assertEquals(1, corrupt.counterexample().arrayDiffs().size());
+        verifyGenerated(corruptOut, corrupt);
     }
 
     @Test void engineeringFeaturesAutoSigDomainsMultiWitnessAndJar(@TempDir Path dir) throws Exception {

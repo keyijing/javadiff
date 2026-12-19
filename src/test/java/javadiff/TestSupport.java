@@ -93,11 +93,12 @@ final class TestSupport {
                 "-jar", JUNIT.toString(), "execute", "--class-path", dir.toString(), "--select-class", testClass,
                 "--details=summary", "--disable-banner", "--disable-ansi-colors");
         ProcessResult changed = process(command);
-        ValueType.Signature sig = ValueType.parseDescriptor(desc, false);
+        ValueType.Signature sig = ValueType.parseDescriptor(desc, true);
         int expectedTests = result.counterexamples() != null ? result.counterexamples().size() : 1;
         assertEquals(1, changed.exit, changed.output);
-        if (!sig.ret().isArray() && expectedTests == 1) {
-            var w = result.counterexample();
+        var w = result.counterexample();
+        boolean hasArrayDiff = w.arrayDiffs() != null && !w.arrayDiffs().isEmpty();
+        if (!sig.isVoid() && !sig.ret().isArray() && !hasArrayDiff && expectedTests == 1) {
             assertTrue(changed.output.contains("expected: <" + w.oldValue() + "> but was: <" + w.newValue() + ">"),
                     changed.output);
         } else {

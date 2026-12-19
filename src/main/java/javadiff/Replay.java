@@ -78,12 +78,24 @@ final class Replay {
         if (parts[0].equals("ERR")) {
             throw new IOException(dec(parts[1]));
         }
-        if (!parts[0].equals("OK") || parts.length != 3) {
+        int arrayCount = (int) paramTypes.stream().filter(ValueType::isArray).count();
+        int expectedParts = 3 + 2 * arrayCount;
+        if (!parts[0].equals("OK") || parts.length != expectedParts) {
             destroyWorker();
             throw new IOException("unexpected replay response: " + line);
         }
+        var res = new Object[2 + 2 * arrayCount];
         ValueType ret = sig.ret();
-        return new Object[]{ret.parseValue(dec(parts[1])), ret.parseValue(dec(parts[2]))};
+        res[0] = ret == null ? null : ret.parseValue(dec(parts[1]));
+        res[1] = ret == null ? null : ret.parseValue(dec(parts[2]));
+        int idx = 2, p = 3;
+        for (ValueType pt : paramTypes) {
+            if (pt.isArray()) {
+                res[idx++] = pt.parseValue(dec(parts[p++]));
+                res[idx++] = pt.parseValue(dec(parts[p++]));
+            }
+        }
+        return res;
     }
 
     private static void ensureWorker() throws Exception {
@@ -168,15 +180,26 @@ final class Replay {
                 String[] f = line.split("\t", -1);
                 String oldCp = dec(f[0]), oldSel = dec(f[1]);
                 String newCp = dec(f[2]), newSel = dec(f[3]);
-                ValueType.Signature sig = ValueType.parseDescriptor(dec(f[4]), false);
+                ValueType.Signature sig = ValueType.parseDescriptor(dec(f[4]), true);
                 List<ValueType> paramTypes = sig.params();
                 var parsed = new Object[paramTypes.size()];
                 for (int i = 0; i < paramTypes.size(); i++) {
                     parsed[i] = paramTypes.get(i).parseValue(dec(f[5 + i]));
                 }
-                Object oldVal = invoke(oldCp, oldSel, sig, cloneArgs(paramTypes, parsed));
-                Object newVal = invoke(newCp, newSel, sig, cloneArgs(paramTypes, parsed));
-                proto.println("OK\t" + enc(sig.ret().format(oldVal)) + "\t" + enc(sig.ret().format(newVal)));
+                Object[] oldArgs = cloneArgs(paramTypes, parsed);
+                Object[] newArgs = cloneArgs(paramTypes, parsed);
+                Object oldVal = invoke(oldCp, oldSel, sig, oldArgs);
+                Object newVal = invoke(newCp, newSel, sig, newArgs);
+                var out = new StringBuilder("OK\t");
+                out.append(enc(sig.isVoid() ? "void" : sig.ret().format(oldVal))).append('\t');
+                out.append(enc(sig.isVoid() ? "void" : sig.ret().format(newVal)));
+                for (int i = 0; i < paramTypes.size(); i++) {
+                    if (paramTypes.get(i).isArray()) {
+                        out.append('\t').append(enc(paramTypes.get(i).format(oldArgs[i])));
+                        out.append('\t').append(enc(paramTypes.get(i).format(newArgs[i])));
+                    }
+                }
+                proto.println(out);
                 proto.flush();
             } catch (Throwable t) {
                 while (t.getCause() != null && (t instanceof InvocationTargetException

@@ -130,7 +130,7 @@ public final class Main {
             String sigDesc = spec.signature() != null ? spec.signature() : spec.arity() + " arg(s)";
             stream.printf("%s vs %s | %s in %s%n", spec.oldMethod(), spec.newMethod(), sigDesc, domDesc);
         }
-        if (r.status() == EQUIVALENT_IN_DOMAIN) stream.println("Equal return values throughout this domain.");
+        if (r.status() == EQUIVALENT_IN_DOMAIN) stream.println("Equal behavior throughout this domain.");
         if (r.status() == DIFFERENT) {
             List<Result.Witness> list = r.counterexamples() != null && !r.counterexamples().isEmpty()
                     ? r.counterexamples() : List.of(r.counterexample());
@@ -138,6 +138,11 @@ public final class Main {
                 var w = list.get(i);
                 String prefix = list.size() > 1 ? "#" + (i + 1) + " " : "";
                 stream.printf("%sinput=%s old=%s new=%s%n", prefix, w.input(), w.oldValue(), w.newValue());
+                if (w.arrayDiffs() != null) {
+                    for (var d : w.arrayDiffs()) {
+                        stream.printf("%sarg[%d] old=%s new=%s%n", prefix, d.paramIndex(), d.oldValue(), d.newValue());
+                    }
+                }
                 stream.println(prefix + "old: " + String.join(" -> ", w.oldTrace()));
                 stream.println(prefix + "new: " + String.join(" -> ", w.newTrace()));
             }

@@ -99,8 +99,8 @@ record Target(String classpath, String signature, String javaCall,
         }
 
         ClassNode node = parseClass(bytes);
-        ValueType.Signature wanted = sigSpec != null ? ValueType.parseUserSignature(sigSpec)
-                : (arity >= 0 ? ValueType.intSignature(arity) : null);
+        ValueType.UserSignature wanted = sigSpec != null ? ValueType.parseUserSignature(sigSpec)
+                : (arity >= 0 ? ValueType.UserSignature.intArity(arity) : null);
 
         boolean nameFound = false;
         var matches = new ArrayList<MethodNode>();
@@ -110,19 +110,15 @@ record Target(String classpath, String signature, String javaCall,
             nameFound = true;
             if ((method.access & (ACC_PUBLIC | ACC_STATIC)) != (ACC_PUBLIC | ACC_STATIC)) continue;
             allPublicStatic.add(method.desc);
-            ValueType.Signature actual = ValueType.parseDescriptor(method.desc, false);
-            if (actual == null) continue;
-            if (wanted == null) {
-                matches.add(method);
-            } else if (wanted.ret() == null) {
-                if (actual.params().equals(wanted.params())) matches.add(method);
-            } else if (method.desc.equals(wanted.descriptor())) {
+            ValueType.Signature actual = ValueType.parseDescriptor(method.desc, true);
+            if (actual == null || !actual.supportedEntry()) continue;
+            if (wanted == null || wanted.matches(actual)) {
                 matches.add(method);
             }
         }
         if (matches.size() == 1) {
             MethodNode chosen = matches.get(0);
-            ValueType.Signature actual = ValueType.parseDescriptor(chosen.desc, false);
+            ValueType.Signature actual = ValueType.parseDescriptor(chosen.desc, true);
             String canonicalSel = className + "#" + member + chosen.desc;
             return new Target(classpath, canonicalSel, javaCall, actual, chosen);
         }
@@ -132,7 +128,7 @@ record Target(String classpath, String signature, String javaCall,
                     + " (" + list + "); specify --sig or --arity");
         }
         if (!nameFound) throw new IllegalArgumentException("method not found: " + selector);
-        String expected = wanted != null ? wanted.descriptor() : "supported public static method";
+        String expected = wanted != null ? wanted.display() : "supported public static method";
         throw new IllegalArgumentException("expected public static method " + className + "#" + member
                 + expected + (allPublicStatic.isEmpty() ? "" : "; found " + allPublicStatic));
     }

@@ -17,8 +17,15 @@ record Result(Status status, Spec comparison, Stats stats, String reason, Witnes
         long elapsedMs;
     }
 
-    record Witness(List<String> input, String oldValue, String newValue, List<String> oldTrace,
-                   List<String> newTrace, String newCall) {
+    record ArrayDiff(int paramIndex, String oldValue, String newValue) {}
+
+    record Witness(List<String> input, String oldValue, String newValue, List<ArrayDiff> arrayDiffs,
+                   List<String> oldTrace, List<String> newTrace, String newCall) {
+        Witness(List<String> input, String oldValue, String newValue, List<String> oldTrace,
+                List<String> newTrace, String newCall) {
+            this(input, oldValue, newValue, null, oldTrace, newTrace, newCall);
+        }
+
         int[] intInput() { return input.stream().mapToInt(Integer::parseInt).toArray(); }
         int intOld() { return Integer.parseInt(oldValue); }
         int intNew() { return Integer.parseInt(newValue); }

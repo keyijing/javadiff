@@ -98,6 +98,11 @@ public class Fixtures {
         if (a.length == 0) return -1;
         return a[0] + 1;
     }
+    public static int aliasWriteMutEq(int[] a) {
+        if (a.length == 0) return -1;
+        a[0]++;
+        return a[0];
+    }
     public static int conditionalArrayStoreA(int[] a, int[] b, boolean pickA) {
         if (a.length == 0 || b.length == 0) return 0;
         int[] t = pickA ? a : b;
@@ -108,6 +113,103 @@ public class Fixtures {
         if (a.length == 0 || b.length == 0) return 0;
         return pickA ? 7 + b[0] : a[0] + 7;
     }
+    public static int conditionalArrayStoreEq(int[] a, int[] b, boolean pickA) {
+        if (a.length == 0 || b.length == 0) return 0;
+        if (pickA) a[0] = 7;
+        else b[0] = 7;
+        return a[0] + b[0];
+    }
+    private static void swapInt(int[] a, int i, int j) {
+        int tmp = a[i];
+        a[i] = a[j];
+        a[j] = tmp;
+    }
+    public static void reverseInPlace(int[] a) {
+        int lo = 0, hi = a.length - 1;
+        while (lo < hi) {
+            swapInt(a, lo, hi);
+            lo++;
+            hi--;
+        }
+    }
+    public static void brokenReverseInPlace(int[] a) {
+        int lo = 0, hi = a.length - 1;
+        while (lo + 1 < hi) {
+            swapInt(a, lo, hi);
+            lo++;
+            hi--;
+        }
+    }
+    public static void directReverseInPlace(int[] a) {
+        int half = a.length / 2;
+        for (int i = 0; i < half; i++) {
+            int j = a.length - 1 - i;
+            int tmp = a[i];
+            a[i] = a[j];
+            a[j] = tmp;
+        }
+    }
+    public static void clampInPlace(int[] a, int cap) {
+        for (int i = 0; i < a.length; i++) {
+            if (a[i] > cap) a[i] = cap;
+        }
+    }
+    public static void brokenClampInPlace(int[] a, int cap) {
+        for (int i = 0; i < a.length; i++) {
+            if (a[i] >= cap) a[i] = cap - 1;
+        }
+    }
+    public static void flipBytesInPlace(byte[] a) {
+        for (int i = 0; i < a.length; i++) a[i] = (byte) (a[i] ^ 1);
+    }
+    public static void flipBytesInPlaceEq(byte[] a) {
+        for (int i = 0; i < a.length; i++) a[i] = (byte) (1 ^ a[i]);
+    }
+    public static void flipBytesInPlaceBug(byte[] a) {
+        for (int i = 0; i + 1 < a.length; i++) a[i] = (byte) (a[i] ^ 1);
+    }
+    public static void swapFirstTwoArrays(int[] a, int[] b) {
+        if (a.length == 0 || b.length == 0) return;
+        int tmp = a[0];
+        a[0] = b[0];
+        b[0] = tmp;
+    }
+    public static void brokenSwapFirstTwoArrays(int[] a, int[] b) {
+        if (a.length == 0 || b.length == 0) return;
+        a[0] = b[0];
+        b[0] = a[0];
+    }
+    public static void mutateBothOld(int[] a, int[] b) {
+        if (a.length == 0 || b.length == 0) return;
+        a[0] = 1;
+        b[0] = 2;
+    }
+    public static void mutateBothNew(int[] a, int[] b) {
+        if (a.length == 0 || b.length == 0) return;
+        a[0] = 3;
+        b[0] = 4;
+    }
+    public static void safeSetZero(int[] a) {
+        if (a.length > 0) a[0] = 1;
+    }
+    public static void unsafeSetZero(int[] a) {
+        a[0] = 1;
+    }
+    public static void noopArrA(int[] a) {}
+    public static void noopArrB(int[] a) { int len = a.length; }
+    public static int[] copyOnly(int[] a) {
+        int[] r = new int[a.length];
+        for (int i = 0; i < a.length; i++) r[i] = a[i];
+        return r;
+    }
+    public static int[] copyAndCorruptInput(int[] a) {
+        int[] r = new int[a.length];
+        for (int i = 0; i < a.length; i++) r[i] = a[i];
+        if (a.length > 0) a[0] = a[0] ^ 1;
+        return r;
+    }
+    public static void voidNoArrayA(int x) { int y = x + 1; }
+    public static void voidNoArrayB(int x) { int y = x + 2; }
     public static int unsafeArrayRead(int[] a, int i) { return a[i]; }
     public static int guardedArrayRead(int[] a, int i) {
         return (i >= 0 && i < a.length) ? a[i] : 0;

@@ -114,7 +114,7 @@ final class Analysis {
                 String limit = executor.limitReason();
 
                 BoolExpr covered = (BoolExpr) ctx.mkAnd(a.condition(), b.condition()).simplify();
-                BoolExpr differs = buildDiffExpr(ctx, executor, sig.ret(), a, b);
+                BoolExpr differs = buildDiffExpr(ctx, executor, sig, inputs, a, b);
                 stats.pairs = oldPaths.size() * newPaths.size();
 
                 var witnesses = new ArrayList<Witness>();
@@ -128,7 +128,7 @@ final class Analysis {
                     stats.candidates++;
                     Model model = solver.getModel();
                     Object[] concreteInput = extractInputs(ctx, model, paramTypes, inputs, initialHeap, doms);
-                    Witness witness = confirm(ctx, reportedSpec, sig, concreteInput, model, executor, a, b, newTarget.javaCall());
+                    Witness witness = confirm(ctx, reportedSpec, sig, inputs, concreteInput, model, executor, a, b, newTarget.javaCall());
                     stats.confirmed++;
                     witnesses.add(witness);
                     if (w + 1 < spec.maxWitnesses()) {
@@ -182,32 +182,60 @@ final class Analysis {
                 : ctx.mkAnd(ctx.mkBVSGE(expr, lo), ctx.mkBVSLE(expr, hi));
     }
 
-    private static BoolExpr buildDiffExpr(Context ctx, SymbolicExecutor executor, ValueType retType,
-                                          ReturnPath a, ReturnPath b) {
-        BoolExpr differs;
-        if (!retType.isArray()) {
-            BitVecExpr av = ((Val.Bits) a.value()).expr();
-            BitVecExpr bv = ((Val.Bits) b.value()).expr();
-            differs = ctx.mkNot(ctx.mkEq(av, bv));
-        } else {
-            BoolExpr aNull = valIsNull(ctx, a.value());
-            BoolExpr bNull = valIsNull(ctx, b.value());
-            if (aNull.isTrue() && bNull.isTrue()) {
-                differs = ctx.mkFalse();
-            } else if (aNull.isTrue() || bNull.isTrue()) {
-                differs = ctx.mkNot(ctx.mkEq(aNull, bNull));
+    private static BoolExpr buildDiffExpr(Context ctx, SymbolicExecutor executor, ValueType.Signature sig,
+                                          Val[] inputs, ReturnPath a, ReturnPath b) {
+        var disjuncts = new ArrayList<BoolExpr>();
+        ValueType retType = sig.ret();
+        BitVecExpr diffIdx = null;
+
+        if (retType != null) {
+            if (!retType.isArray()) {
+                BitVecExpr av = ((Val.Bits) a.value()).expr();
+                BitVecExpr bv = ((Val.Bits) b.value()).expr();
+                if (!av.equals(bv)) {
+                    disjuncts.add(ctx.mkNot(ctx.mkEq(av, bv)));
+                }
             } else {
-                Arr aArr = executor.resolveArr(a.value(), a.heap());
-                Arr bArr = executor.resolveArr(b.value(), b.heap());
-                BitVecExpr diffIdx = ctx.mkBVConst("diff_idx", 32);
-                BoolExpr elemDiff = ctx.mkAnd(
-                        ctx.mkBVSGE(diffIdx, ctx.mkBV(0, 32)),
-                        ctx.mkBVSLT(diffIdx, aArr.len()),
-                        ctx.mkNot(ctx.mkEq(ctx.mkSelect(aArr.elems(), diffIdx), ctx.mkSelect(bArr.elems(), diffIdx))));
-                BoolExpr nonNullDiff = ctx.mkOr(ctx.mkNot(ctx.mkEq(aArr.len(), bArr.len())), elemDiff);
-                differs = ctx.mkOr(ctx.mkNot(ctx.mkEq(aNull, bNull)), ctx.mkAnd(ctx.mkNot(aNull), nonNullDiff));
+                BoolExpr aNull = valIsNull(ctx, a.value());
+                BoolExpr bNull = valIsNull(ctx, b.value());
+                if (aNull.isTrue() && bNull.isTrue()) {
+                    // both return null
+                } else if (aNull.isTrue() || bNull.isTrue()) {
+                    disjuncts.add(ctx.mkNot(ctx.mkEq(aNull, bNull)));
+                } else {
+                    Arr aArr = executor.resolveArr(a.value(), a.heap());
+                    Arr bArr = executor.resolveArr(b.value(), b.heap());
+                    diffIdx = ctx.mkBVConst("diff_idx", 32);
+                    BoolExpr elemDiff = ctx.mkAnd(
+                            ctx.mkBVSGE(diffIdx, ctx.mkBV(0, 32)),
+                            ctx.mkBVSLT(diffIdx, aArr.len()),
+                            ctx.mkNot(ctx.mkEq(ctx.mkSelect(aArr.elems(), diffIdx), ctx.mkSelect(bArr.elems(), diffIdx))));
+                    BoolExpr nonNullDiff = ctx.mkOr(ctx.mkNot(ctx.mkEq(aArr.len(), bArr.len())), elemDiff);
+                    disjuncts.add(ctx.mkOr(ctx.mkNot(ctx.mkEq(aNull, bNull)), ctx.mkAnd(ctx.mkNot(aNull), nonNullDiff)));
+                }
             }
         }
+
+        // Check in-place mutations to input array parameters.
+        List<ValueType> paramTypes = sig.params();
+        for (int i = 0; i < paramTypes.size(); i++) {
+            if (!paramTypes.get(i).isArray()) continue;
+            int id = ((Val.Ref) inputs[i]).id();
+            Arr aArr = a.heap().get(id);
+            Arr bArr = b.heap().get(id);
+            if (aArr.elems().equals(bArr.elems())) continue;
+            if (diffIdx == null) diffIdx = ctx.mkBVConst("diff_idx", 32);
+            disjuncts.add(ctx.mkAnd(
+                    ctx.mkBVSGE(diffIdx, ctx.mkBV(0, 32)),
+                    ctx.mkBVSLT(diffIdx, aArr.len()),
+                    ctx.mkNot(ctx.mkEq(ctx.mkSelect(aArr.elems(), diffIdx), ctx.mkSelect(bArr.elems(), diffIdx)))));
+        }
+
+        BoolExpr differs = switch (disjuncts.size()) {
+            case 0 -> ctx.mkFalse();
+            case 1 -> disjuncts.get(0);
+            default -> ctx.mkOr(disjuncts.toArray(BoolExpr[]::new));
+        };
         Params simplify = ctx.mkParams();
         simplify.add("bv_ite2id", true);
         simplify.add("ite_extra_rules", true);
@@ -288,11 +316,11 @@ final class Analysis {
         };
     }
 
-    private Witness confirm(Context ctx, Spec resolvedSpec, ValueType.Signature sig, Object[] input, Model model,
-                            SymbolicExecutor executor, ReturnPath a, ReturnPath b, String newCall) {
+    private Witness confirm(Context ctx, Spec resolvedSpec, ValueType.Signature sig, Val[] inputs, Object[] input,
+                            Model model, SymbolicExecutor executor, ReturnPath a, ReturnPath b, String newCall) {
         ValueType ret = sig.ret();
-        Object oldPred = evalReturn(ctx, model, executor, ret, a);
-        Object newPred = evalReturn(ctx, model, executor, ret, b);
+        Object oldPred = ret == null ? null : evalReturn(ctx, model, executor, ret, a);
+        Object newPred = ret == null ? null : evalReturn(ctx, model, executor, ret, b);
         Object[] actual;
         int timeout = remainingMs();
         try {
@@ -302,16 +330,48 @@ final class Analysis {
             throw new Incomplete("replay failed for " + formatInputs(sig.params(), input) + ": " + e);
         }
         remainingMs();
-        if (actual == null || actual.length != 2
-                || !ret.valuesEqual(actual[0], oldPred)
-                || !ret.valuesEqual(actual[1], newPred)
-                || ret.valuesEqual(actual[0], actual[1])) {
-            throw new Incomplete("replay mismatch for " + formatInputs(sig.params(), input)
-                    + ": predicted [" + ret.format(oldPred) + ", " + ret.format(newPred)
-                    + "], JVM [" + (actual == null || actual.length < 2 ? "invalid"
-                    : ret.format(actual[0]) + ", " + ret.format(actual[1])) + "]");
+        List<ValueType> paramTypes = sig.params();
+        int arrayCount = (int) paramTypes.stream().filter(ValueType::isArray).count();
+        int expectedLen = 2 + 2 * arrayCount;
+        if (actual == null || actual.length != expectedLen) {
+            throw new Incomplete("replay mismatch for " + formatInputs(paramTypes, input) + ": invalid replay result");
         }
-        return new Witness(formatInputs(sig.params(), input), ret.format(actual[0]), ret.format(actual[1]),
+        boolean retDiffers = false;
+        if (ret != null) {
+            if (!ret.valuesEqual(actual[0], oldPred) || !ret.valuesEqual(actual[1], newPred)) {
+                throw new Incomplete("replay mismatch for " + formatInputs(paramTypes, input)
+                        + ": predicted [" + ret.format(oldPred) + ", " + ret.format(newPred)
+                        + "], JVM [" + ret.format(actual[0]) + ", " + ret.format(actual[1]) + "]");
+            }
+            retDiffers = !ret.valuesEqual(actual[0], actual[1]);
+        }
+        var arrayDiffs = new ArrayList<Result.ArrayDiff>();
+        int slot = 2;
+        for (int i = 0; i < paramTypes.size(); i++) {
+            ValueType pt = paramTypes.get(i);
+            if (!pt.isArray()) continue;
+            int id = ((Val.Ref) inputs[i]).id();
+            Object oldArrPred = evalHeapArr(ctx, model, a.heap().get(id));
+            Object newArrPred = evalHeapArr(ctx, model, b.heap().get(id));
+            Object oldArrAct = actual[slot++];
+            Object newArrAct = actual[slot++];
+            if (!pt.valuesEqual(oldArrAct, oldArrPred) || !pt.valuesEqual(newArrAct, newArrPred)) {
+                throw new Incomplete("replay mismatch on arg[" + i + "] for " + formatInputs(paramTypes, input)
+                        + ": predicted [" + pt.format(oldArrPred) + ", " + pt.format(newArrPred)
+                        + "], JVM [" + pt.format(oldArrAct) + ", " + pt.format(newArrAct) + "]");
+            }
+            if (!pt.valuesEqual(oldArrAct, newArrAct)) {
+                arrayDiffs.add(new Result.ArrayDiff(i, pt.format(oldArrAct), pt.format(newArrAct)));
+            }
+        }
+        if (!retDiffers && arrayDiffs.isEmpty()) {
+            throw new Incomplete("replay mismatch for " + formatInputs(paramTypes, input)
+                    + ": neither return value nor input arrays differed");
+        }
+        String oldStr = ret == null ? "void" : ret.format(actual[0]);
+        String newStr = ret == null ? "void" : ret.format(actual[1]);
+        return new Witness(formatInputs(paramTypes, input), oldStr, newStr,
+                arrayDiffs.isEmpty() ? null : List.copyOf(arrayDiffs),
                 a.trace().render(model), b.trace().render(model), newCall);
     }
 
@@ -321,12 +381,15 @@ final class Analysis {
             return ret.fromBits(v);
         }
         if (model.eval(valIsNull(ctx, path.value()), true).isTrue()) return null;
-        Arr arr = executor.resolveArr(path.value(), path.heap());
+        return evalHeapArr(ctx, model, executor.resolveArr(path.value(), path.heap()));
+    }
+
+    private static Object evalHeapArr(Context ctx, Model model, Arr arr) {
         int len = (int) evalRaw(model, arr.len());
-        if (len < 0 || len > 100_000) throw new Incomplete("returned array length exceeds replay limit: " + len);
-        Object out = Array.newInstance(ret.element.javaClass, len);
+        if (len < 0 || len > 100_000) throw new Incomplete("array length exceeds replay limit: " + len);
+        Object out = Array.newInstance(arr.type().element.javaClass, len);
         for (int k = 0; k < len; k++) {
-            Array.set(out, k, ret.element.fromBits(evalArrayElem(ctx, model, arr, k)));
+            Array.set(out, k, arr.type().element.fromBits(evalArrayElem(ctx, model, arr, k)));
         }
         return out;
     }

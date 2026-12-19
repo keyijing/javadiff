@@ -35,8 +35,34 @@ enum ValueType {
             return sb.append(")").toString();
         }
 
+        boolean isVoid() { return ret == null; }
+
+        boolean hasArrayParam() { return params.stream().anyMatch(ValueType::isArray); }
+
+        boolean supportedEntry() { return !isVoid() || hasArrayParam(); }
+
         boolean allInt() {
             return ret == INT && params.stream().allMatch(t -> t == INT);
+        }
+    }
+
+    record UserSignature(List<ValueType> params, ValueType ret, boolean matchReturn) {
+        boolean matches(Signature actual) {
+            if (!actual.params().equals(params)) return false;
+            return !matchReturn || actual.ret() == ret;
+        }
+
+        String display() {
+            var sb = new StringBuilder("(");
+            for (ValueType p : params) sb.append(p.descriptor);
+            sb.append(")");
+            if (matchReturn) sb.append(ret == null ? "V" : ret.descriptor);
+            return sb.toString();
+        }
+
+        static UserSignature intArity(int arity) {
+            Signature sig = intSignature(arity);
+            return new UserSignature(sig.params(), sig.ret(), true);
         }
     }
 
@@ -116,11 +142,11 @@ enum ValueType {
         return ret == null ? null : new Signature(List.copyOf(params), ret);
     }
 
-    /** Parses either a JVM descriptor like "([II)I" or Java style "(int[],int)int" / "(int[],int)". */
-    static Signature parseUserSignature(String raw) {
+    /** Parses either a JVM descriptor like "([II)I" / "([I)V" or Java style "(int[],int)int" / "(int[])void" / "(int[])". */
+    static UserSignature parseUserSignature(String raw) {
         String s = raw.trim();
-        Signature jvm = parseDescriptor(s, false);
-        if (jvm != null) return jvm;
+        Signature jvm = parseDescriptor(s, true);
+        if (jvm != null) return new UserSignature(jvm.params(), jvm.ret(), true);
         if (!s.startsWith("(")) throw new IllegalArgumentException("invalid signature: " + raw);
         int close = s.indexOf(')');
         if (close < 0) throw new IllegalArgumentException("invalid signature: " + raw);
@@ -135,10 +161,13 @@ enum ValueType {
         }
         String retPart = s.substring(close + 1).trim();
         if (retPart.startsWith("->")) retPart = retPart.substring(2).trim();
-        if (retPart.isEmpty()) return new Signature(List.copyOf(params), null); // return type wildcard
+        if (retPart.isEmpty()) return new UserSignature(List.copyOf(params), null, false);
+        if (retPart.equals("void") || retPart.equals("V")) {
+            return new UserSignature(List.copyOf(params), null, true);
+        }
         ValueType ret = fromJavaName(retPart);
         if (ret == null) throw new IllegalArgumentException("unsupported return type in signature: " + retPart);
-        return new Signature(List.copyOf(params), ret);
+        return new UserSignature(List.copyOf(params), ret, true);
     }
 
     static Signature intSignature(int arity) {
