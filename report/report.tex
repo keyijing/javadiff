@@ -1,0 +1,648 @@
+\documentclass[11pt, a4paper]{ctexart}
+
+% ===== 页面与基础排版 =====
+\usepackage[top=2.4cm, bottom=2.4cm, left=2.5cm, right=2.5cm]{geometry}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{microtype}
+
+% ===== 数学与定理 =====
+\usepackage{amsmath, amssymb, amsthm, stmaryrd}
+\newtheorem{definition}{定义}[section]
+\newtheorem{theorem}{定理}[section]
+\renewcommand{\proofname}{\textbf{证明}}
+
+% ===== 表格与图表 =====
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+% ===== 代码块与链接（全部保持默认黑色字体） =====
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{
+    backgroundcolor=\color{black!3},
+    frame=single,
+    rulecolor=\color{black!25},
+    basicstyle=\ttfamily\footnotesize,
+    keywordstyle=\bfseries,
+    commentstyle=\itshape,
+    breaklines=true,
+    columns=flexible,
+    keepspaces=true,
+    showstringspaces=false,
+    tabsize=4,
+    aboveskip=6pt,
+    belowskip=6pt,
+    xleftmargin=4pt,
+    xrightmargin=4pt
+}
+
+\pagestyle{plain}
+\titleformat{\section}{\large\bfseries}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\captionsetup{font=small, labelfont=bf}
+\setlist{itemsep=2pt, topsep=4pt, parsep=0pt}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\ite}{\mathrm{ite}}
+\newcommand{\pc}{\mathrm{PC}}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\emergencystretch=2.5em
+
+\begin{document}
+
+\begin{center}
+    {\LARGE\bfseries JavaDiff：Java 程序语义差异检测与回归测试生成工具}\\[0.6em]
+    {\normalsize 北京大学《软件分析技术》课程项目报告}\\[0.3em]
+    {\small 2026 年 12 月}
+\end{center}
+\vspace{4pt}
+
+% ============================================================
+\section{引言}
+% ============================================================
+
+写代码或重构时，我们经常会调整边界条件（比如把 \code{<} 改成 \code{<=}）、重写算术表达式，或者修改数组遍历范围。这类改动往往只在极少数输入上才会暴露问题，例如整数溢出极值、两个参数恰好相等，或者查找目标正好落在数组末尾。靠手工写单元测试很容易漏掉这些角落；靠随机测试在 32 位或 64 位整数空间里碰运气也很难命中，而且就算跑上亿次没测出差异，也不能证明新旧版本真的等价。
+
+针对这个问题，本项目基于课程中的控制流分析、函数摘要、SMT 求解与符号执行技术，实现了一个命令行工具 \textbf{JavaDiff}。给定新旧两个 Java 静态方法和输入范围，它能自动找出让两版结果不同的具体输入，并生成一条可以直接运行的 JUnit 5 回归测试；如果两版在指定范围内确实完全一致，它也能给出逻辑证明。主要工作包括四部分：
+\begin{enumerate}
+    \item \textbf{支持多种基础类型与一维数组}：直接读取编译好的 \code{.class} 字节码，支持 \code{int}、\code{long}、\code{boolean}、\code{byte}、\code{short}、\code{char} 及对应一维数组（包括数组就地修改、引用别名、\code{void} 辅助方法和常用 JDK 静态方法）。遇到可能除零或数组越界的分支时，先记下隐患并在安全输入上继续寻找反例，同时确保绝不误判一致。
+    \item \textbf{状态合并、循环摘要与性能优化}：在控制流汇合点合并符号状态，减少路径爆炸；对化简后已经是恒真或恒假的条件直接跳过 Z3 求解，削减三分之一以上的冗余求解调用；对规则的计数循环直接推导出闭式公式，不必逐次展开；用常驻子 JVM 进程替代每次重新启动虚拟机，让反例确认的中位耗时降低了 6 倍以上。
+    \item \textbf{严谨的等价判定与实用命令行功能}：将两版返回值合并成一次差异查询，在没有发现差异时额外检查“是否遗漏了输入”，防止漏看路径。工程上支持目录与 \code{.jar} 混合类路径、双目录同名类对比、自动识别方法签名、按参数分别设置输入范围，以及一次生成多个不同反例的回归测试。
+    \item \textbf{自动化测试与对比实验}：编写了 82 个自动化测试用例，并构造了 20 组共 40 对评测样例（含 OpenJDK、Netty、Spring 改编逻辑，以及 64 位整数、数组与计数循环），与“均匀随机测试”和“边界偏置随机测试”两类动态方法进行了对比。
+\end{enumerate}
+
+% ============================================================
+\section{问题定义与判定规则}
+% ============================================================
+
+\subsection{要解决的问题}
+
+JavaDiff 支持 6 种基础类型（\code{int}、\code{long}、\code{boolean}、\code{byte}、\code{short}、\code{char}）以及它们对应的一维数组（如 \code{int[]}、\code{long[]}、\code{byte[]} 等）。待比较的旧方法 $f$ 和新方法 $g$ 都是公开静态方法，参数类型和返回类型完全一致，参数个数支持 0 到 16 个。
+
+每个参数都可以指定一个闭区间 $D_i = [l_i, u_i]$。如果参数是数组，区间约束的是数组元素的取值，数组长度则限制在 $0 \le \mathrm{len} \le L_{\max}$（默认 $L_{\max}=8$，且默认输入数组非空、彼此不是同一个数组）。所有参数合法取值的集合记为输入范围 $D$。
+
+我们假设两版方法在范围 $D$ 内都是确定性的、没有外部副作用且能正常返回。返回值是否一致用 $\equiv_{\mathrm{val}}$ 表示：基础类型直接比较数值，数组则要求同为空或同非空、长度相等且每个位置的元素都相同。
+
+\begin{definition}[差异与域内等价]
+给定方法对 $(f, g)$ 和输入范围 $D$，JavaDiff 求解如下问题：
+\begin{equation}
+    \mathrm{Diff}(f, g, D) \;\triangleq\; \exists \mathbf{x} \in D.\; \llbracket f \rrbracket(\mathbf{x}) \not\equiv_{\mathrm{val}} \llbracket g \rrbracket(\mathbf{x}).
+\end{equation}
+满足上式的具体输入 $\mathbf{x}^* \in D$ 称为\textbf{反例（Counterexample）}。若对所有 $\mathbf{x} \in D$ 都有 $\llbracket f \rrbracket(\mathbf{x}) \equiv_{\mathrm{val}} \llbracket g \rrbracket(\mathbf{x})$，则称 $f$ 和 $g$ 在范围 $D$ 内等价。
+\end{definition}
+
+\subsection{为什么两版必须共享同一组符号输入}
+
+对比两版方法时，第 $i$ 个参数在旧版和新版中必须对应\textbf{同一个符号变量} $x_i$，而各自内部的局部变量、操作数栈和数组修改则完全隔离。
+
+举个简单例子：旧版是 \code{inRange(int x, int limit)}，新版只是把参数改名为 \code{renamed(int amount, int bound)}，逻辑完全一样。如果两版各自用一套独立的变量 $(a_0, a_1)$ 和 $(b_0, b_1)$，求解器就能随便挑两组不同的数让结果不一样，从而误报“存在差异”。把两版参数统一绑定为 $(x_0, x_1)$ 后，差异条件化简为 $R(x_0, x_1) \neq R(x_0, x_1)$，永远无解，就不会因为改参数名而误报。
+
+\subsection{四种输出状态与可靠性底线}
+
+工具每次运行都会输出四种状态之一，并通过退出码通知调用方（表~\ref{tab:status}）。设计上坚持两条底线：第一，\textbf{绝不乱判等价}，只要遇到不支持的指令、潜在除零或越界、循环截断、求解超时或回放异常，就只能报 \code{UNKNOWN}；第二，\textbf{绝不乱报反例}，Z3 找到的解必须经过真实 JVM 运行核实，确认两侧实际返回值确实不同且与预测一致，才能输出 \code{DIFFERENT}。
+
+需要注意的是，\code{EQUIVALENT\_IN\_DOMAIN} 只对给定的输入范围和数组长度上界成立，不能随意推广到更大范围；\code{DIFFERENT} 只说明行为变了，至于这种变化是缺陷还是有意改动，需要开发者自己判断。另外，回放会真实运行目标代码和类初始化块，因此只应用于可信的类文件。
+
+\begin{table}[htbp]
+\centering
+\caption{JavaDiff 四种判定状态与退出码说明}
+\label{tab:status}
+\footnotesize
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{l c L}
+\toprule
+\textbf{状态} & \textbf{退出码} & \textbf{判断依据与输出内容} \\
+\midrule
+\code{EQUIVALENT\_IN\_DOMAIN} & \code{0} & 全程无截断或隐患记录；差异查询无解（\code{UNSAT}）；且额外确认范围 $D$ 内没有遗漏任何输入。不生成测试。 \\
+\code{DIFFERENT} & \code{1} & 至少找到一个满足 $\mathbf{x}^* \in D$ 且经子 JVM 实测确认的反例。输出执行轨迹、\code{result.json} 与 JUnit 5 测试。 \\
+\code{UNKNOWN} & \code{3} & 未找到已确认反例，同时遇到不支持的操作、除零/越界风险、展开或步数上限、求解超时/未知、覆盖不全或回放失败。记录原因，不生成测试。 \\
+\code{ERROR} & \code{2} & 命令行参数错误、找不到类或方法、签名不匹配、权限不足或文件读写失败。错误信息输出到标准错误流。 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ============================================================
+\section{系统设计与核心算法}
+% ============================================================
+
+\subsection{整体流程}
+
+JavaDiff 的分析流程分为六个阶段（图~\ref{fig:arch}）：先检查参数并加载目标字节码；再创建共享符号输入和范围约束；接着分别对旧版和新版做符号执行；随后把两版的返回表达式合并提交给 Z3 求解差异；若找到解，交由常驻子 JVM 核实并生成 JUnit 测试；若无解，再检查是否完整覆盖了全部输入，确认无遗漏才报告等价。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+    node distance=6mm and 8mm,
+    box/.style={rectangle, rounded corners=2pt, draw=black!75, fill=black!3,
+                text width=4.1cm, align=center, font=\footnotesize, minimum height=10mm, inner sep=4pt},
+    widebox/.style={rectangle, rounded corners=2pt, draw=black!80, fill=black!6,
+                text width=9.6cm, align=center, font=\footnotesize, minimum height=9mm, inner sep=4pt},
+    dec/.style={diamond, aspect=2.5, draw=black!80, fill=black!3,
+                align=center, font=\footnotesize, inner sep=2pt},
+    outbox/.style={rectangle, rounded corners=2pt, draw=black!85, fill=black!8,
+                text width=3.95cm, align=center, font=\scriptsize\bfseries, minimum height=8.5mm, inner sep=3pt},
+    unkbox/.style={rectangle, rounded corners=2pt, draw=black!75, dashed, fill=white,
+                text width=3.3cm, align=center, font=\scriptsize\bfseries, minimum height=8.5mm, inner sep=3pt},
+    arr/.style={-{Stealth[length=2.2mm]}, semithick, draw=black!80}
+]
+    \node[widebox] (cli) {\textbf{1. 参数校验与目标加载（\code{Main} / \code{Spec} / \code{Target}）}\\
+        目录/\code{.jar} 类路径读取 $\cdot$ 不触发 \code{<clinit>} 的权限检查 $\cdot$ 自动或显式签名匹配};
+    \node[widebox, below=5mm of cli] (sym) {\textbf{2. 共享符号输入与范围约束（\code{Analysis} / \code{Domain}）}\\
+        基础类型 $x_i$（32/64 位位向量）$\cdot$ 一维数组 $(A_i, \mathrm{len}_i)$ $\cdot$ 参数范围 $D(\mathbf{x})$};
+
+    \node[box, below=6mm of sym, xshift=-2.6cm] (old) {\textbf{3a. 旧版符号执行}\\
+        状态合并 $\cdot$ 常量条件跳过\\计数循环摘要 $\cdot$ 数组堆};
+    \node[box, below=6mm of sym, xshift=2.6cm] (new) {\textbf{3b. 新版符号执行}\\
+        状态合并 $\cdot$ 常量条件跳过\\计数循环摘要 $\cdot$ 数组堆};
+
+    \node[widebox, below=6mm of $(old.south)!0.5!(new.south)$] (smt) {\textbf{4. Z3 合并差异查询（\code{Analysis}）}\\
+        $\Phi_{\mathrm{diff}} \equiv D \wedge C_{\mathrm{old}} \wedge C_{\mathrm{new}} \wedge (R_{\mathrm{old}} \not\equiv_{\mathrm{val}} R_{\mathrm{new}}) \wedge \Phi_{\mathrm{block}}$};
+
+    \node[box, below=7mm of smt, xshift=-2.6cm] (replay) {\textbf{5. 常驻子 JVM 隔离回放}\\
+        双 \code{URLClassLoader} 隔离\\数组深拷贝 $\cdot$ 超时强杀重启};
+    \node[dec, below=8mm of smt, xshift=2.6cm] (cov) {无截断且\\全部覆盖?};
+
+    \node[outbox, below=8mm of replay, xshift=-1.3cm] (diff) {\code{DIFFERENT}\\生成 JUnit 5 回归测试};
+    \node[unkbox, right=7mm of diff] (unk) {\code{UNKNOWN}\\输出未决原因};
+    \node[outbox, right=7mm of unk] (eq) {\code{EQUIVALENT\_IN\_DOMAIN}\\范围内行为一致};
+
+    \draw[arr] (cli) -- (sym);
+    \draw[arr] (sym.south -| old.north) -- (old.north);
+    \draw[arr] (sym.south -| new.north) -- (new.north);
+    \draw[arr] (old.south) -- (old.south |- smt.north);
+    \draw[arr] (new.south) -- (new.south |- smt.north);
+    \draw[arr] (smt.south -| replay.north) -- node[left, font=\scriptsize]{\code{SAT}} (replay.north);
+    \draw[arr] (smt.south -| cov.north) -- node[right, font=\scriptsize]{\code{UNSAT}} (cov.north);
+    \draw[arr] (replay.south -| diff.north) -- node[left, font=\scriptsize]{核实通过} (diff.north);
+    \draw[arr] (replay.east) -- ++(4mm,0) |- node[pos=0.22, right, font=\scriptsize]{失败/超时} (unk.north);
+    \draw[arr] (cov.west) -| node[pos=0.25, above, font=\scriptsize]{否} ([xshift=4mm]unk.north);
+    \draw[arr] (cov.south) -- ++(0,-3.5mm) -| node[pos=0.25, above, font=\scriptsize]{是} (eq.north);
+    \draw[arr] (smt.east) -- ([xshift=4mm]smt.east -| eq.east) |- node[pos=0.22, right, font=\scriptsize, align=center]{\code{UNKNOWN}\\或超时} ([xshift=4mm, yshift=-4mm]eq.south east) -| (unk.south);
+\end{tikzpicture}
+\caption{JavaDiff 整体工作流程}
+\label{fig:arch}
+\end{figure}
+
+\subsection{字节码加载与控制流图构建}
+
+\code{Target} 支持从目录、\code{.jar} 包或者多个路径拼成的类路径中读取类文件。在真正分析前，工具先用临时 \code{URLClassLoader} 调用 \code{Class.forName(name, false, loader)} 检查类是否公开，以及嵌套类的外层类是否也都公开。第二个参数传 \code{false} 很关键，它保证检查阶段不会运行目标类的静态代码块（\code{<clinit>}）。
+
+接着，工具用 ASM 9.8 直接读取目标方法的字节码指令。如果目标方法在类里没有重载，用户甚至不用写 \code{--arity} 或 \code{--sig}，工具会自动识别它的参数和返回类型；如果存在重载，再按用户给出的签名精确匹配，并核对新旧两版签名一致。普通指令按顺序连向下一条，\code{GOTO} 连向跳转目标，条件跳转产生 \code{jump}（条件成立跳转）和 \code{fall-through}（顺序执行下一条）两条边，短路逻辑 \code{\&\&}/\code{||} 和整数 \code{switch} 都会自然反映在控制流图里。
+
+\subsection{符号执行、精确整数语义与一维数组建模}
+
+\code{SymbolicExecutor} 逐条解释字节码，为每个执行点保存六项状态：当前位置 $(\mathrm{round}, \mathrm{pc})$（回边次数和指令编号）、局部变量表 $L$（\code{long} 按 JVM 规范占两个槽位）、操作数栈 $S$、数组符号堆 $H$、到达当前点的路径条件 $\pc$，以及用于事后还原执行路径的轨迹 $\tau$。
+
+\textbf{精确整数与常用库函数}：如果用数学上的无限大整数去算，\code{x + 1 > x} 永远为真；但真实 JVM 里，\code{Integer.MAX\_VALUE + 1} 会溢出回绕成负数。为此，\code{IntOps} 用 Z3 的 32 位和 64 位定长位向量严格模拟 JVM 补码运算~\cite{jvms21,smtlib}：加减乘取负按模 $2^{32}$/$2^{64}$ 回绕；移位距离只取低 5 位（\code{int}）或低 6 位（\code{long}）；\code{I2B}/\code{I2S}/\code{I2C}/\code{I2L}/\code{L2I} 通过截断和符号/零扩展完成类型转换；\code{LCMP} 翻译成嵌套条件表达式。对于常见的纯 JDK 方法，工具直接内建等价位向量公式，包括 \code{Math.min}、\code{max}、\code{abs}（支持 \code{int} 和 \code{long}），\code{Integer.compare}、\code{compareUnsigned}、\code{signum}、\code{bitCount}、\code{numberOfLeadingZeros}、\code{numberOfTrailingZeros}，以及 \code{Long.compare}、\code{compareUnsigned}、\code{signum}。
+
+\textbf{一维数组与符号堆}：Java 中数组按引用传递，\code{a[0] = 5} 修改的是堆里的数组内容，而不是把新数组压回操作数栈。为了正确处理 \code{int[] b = a; b[0] = 5; return a[0];} 这类别名写法，执行状态里维护了一个简单的符号堆 $H$，把每个数组编号保存为 $(\text{元素类型}, \text{内容数组}, \text{长度})$，栈和局部变量里只存数组编号 \code{Ref(id)}（或者 \code{Null}）。读取和修改元素时，借助 Z3 数组理论的 \code{select} 和 \code{store} 操作，并按元素实际位宽（\code{byte[]}/\code{boolean[]} 为 8 位，\code{short[]}/\code{char[]} 为 16 位，\code{int[]} 为 32 位，\code{long[]} 为 64 位）做截断和扩展。
+
+如果两条分支把不同的数组赋给了同一个变量（如 \code{int[] t = pickA ? a : b;}），合并后会记作条件引用 \code{RefChoice}；后续往 \code{t[i]} 写值时，会分别在条件成立与不成立的情况下更新 \code{a} 和 \code{b}。调用同一版本类路径下的静态辅助方法（包括 \code{void} 方法如 \code{swap(int[], int, int)}）时，当前符号堆会传进被调方法并在返回后写回，因此辅助方法里对数组的修改能准确传回调用者。
+
+\textbf{遇到潜在除零或越界时的处理}：每当执行除法/取余、\code{NEWARRAY} 或数组读写时，工具先问 Z3：在当前路径条件下，会不会出现除数为 0、数组长度为负、空指针或下标越界？如果确实有可能，工具不会像老版本那样直接放弃整次分析，而是先把这处隐患记下来，然后把当前路径条件限制到“安全的那部分输入”上继续往下走。这样一来，如果其他安全分支本来就有差异，工具依然能找出并确认真正的反例；如果安全部分没有差异，之前记下的隐患会阻止工具判为等价，最终稳妥地返回 \code{UNKNOWN}。
+
+\subsection{状态合并、跳过常量检查与路径还原}
+
+如果代码里有连续的条件判断（比如循环检查 16 个比特位），每条路径单独跑一遍会产生 $2^{16}=65536$ 条路径。为了避免路径爆炸，执行器按 $(\mathrm{round}, \mathrm{pc})$ 从小到大的顺序调度待执行状态，其中每走一次向回跳的边（$\mathrm{dest} \le \mathrm{pc}$），$\mathrm{round}$ 就加 1。
+
+\begin{theorem}[汇合点两侧的路径条件互不相交]
+\label{thm:disjoint}
+对于确定性字节码方法，任意两个在相同坐标 $(\mathrm{round}, \mathrm{pc})$ 合并的状态 $\sigma_1$ 和 $\sigma_2$，它们的路径条件必然互斥，即 $\pc_1(\mathbf{x}) \wedge \pc_2(\mathbf{x}) \equiv \bot$。
+\end{theorem}
+\begin{proof}
+方法的指令编号是有限的。对任意一个具体输入 $\mathbf{x} \in D$，程序执行轨迹唯一。如果这条轨迹两次经过同一条指令 $\mathrm{pc}$，中间必然走了一个环，而环里至少有一条指令编号变小或不变的回边（$\mathrm{dest} \le \mathrm{pc}'$）。因此第二次到达时 $\mathrm{round}$ 严格变大，同一个具体输入不可能两次落到同一个 $(\mathrm{round}, \mathrm{pc})$ 上。所以 $\pc_1$ 和 $\pc_2$ 不可能同时成立。
+\end{proof}
+
+由于工作表按 $(\mathrm{round}, \mathrm{pc})$ 升序取出状态，同一位置的所有前驱会先汇合再执行。合并时，到达条件变为 $\pc_1 \vee \pc_2$，有差异的变量、栈元素和堆数组则用条件选择表达式 $\ite(\pc_1, v_1, v_2)$ 合并；遇到 \code{if (c) x += d} 这类常见累加，还会把公共部分提出来写成 $x + \ite(c, d, 0)$，避免表达式层层嵌套。至于反例的分支轨迹，\code{Trace} 用有向无环图记住每次合并的分支条件，等 Z3 算出具体输入后，再把输入代进去，就能还原出唯一一条真实走过的路径。
+
+\textbf{跳过显而易见的常量分支}：因为输入范围 $D$ 非空，如果某条路径条件经 Z3 轻量级 \code{simplify()} 化简后已经是字面量 \code{true} 或 \code{false}（例如固定循环 \code{for (int i = 0; i < 16; i++)} 中具体计数器 \code{i} 的比较，或者非空数组的判空检查），就根本不需要再启动 Z3 求解，直接返回结果即可。这一步简单改动，在 40 对实验中跳过了超过三分之一的求解调用。
+
+\subsection{计数循环摘要与公式规范化}
+
+对于没有规律的循环，执行器默认允许每条路径最多走 32 次回边（可通过 \code{--max-unroll} 调整），超限就截断并记录位置。但像 \code{for (int i = 0; i < 1000000; i++)} 这样的大循环显然不能靠逐次展开处理。
+
+\code{CounterLoop} 会自动识别常见的单调计数循环：循环头用严格不等式（\code{<}、\code{>}）或非严格不等式（\code{<=}、\code{>=}）比较计数器和固定边界，循环体里只包含计数器固定步长增减，以及其他变量的线性累加（既支持 \code{IINC}，也支持 \code{sum = sum + step} 这样带符号步长的加法，前提是累加步长在循环内不会被修改）。以递增循环（步长 $s > 0$，边界 $b$）为例，记无符号距离 $d = b - c \pmod{2^{32}}$，循环实际执行次数 $n$ 可以直接写成闭式公式：
+\begin{equation}
+n = \begin{cases}
+0 & \text{若退出条件成立}, \\
+d \text{（} s=1 \text{）或 } 1 + \lfloor (d - 1)/s \rfloor_{\mathrm{u}} & \text{严格界 } c < b, \\
+d + 1 \text{（} s=1 \text{）或 } 1 + \lfloor d/s \rfloor_{\mathrm{u}} & \text{闭界 } c \le b.
+\end{cases}
+\end{equation}
+递减循环同理。最后一步加法最多越过边界 $e = |s|$（闭界）或 $e = |s| - 1$（严格界）。如果这一步可能让计数器溢出回绕（例如 \code{while (x <= Integer.MAX\_VALUE) x++} 其实会死循环），Z3 在摘要前检查风险条件时会发现可行，于是工具主动放弃摘要，安全回退到普通的有限次展开。
+
+\textbf{为什么还要把乘法放进分支里化简？}当循环步长 \code{step} 本身也是符号变量时（例如实验第 20 组 \code{linearAccum}），直接生成的表达式形如 $v + \ite(\mathrm{exit}, 0, (n-1)+1) \times \mathrm{step}$，而闭式重写版本则是 $v + \ite(\neg\mathrm{exit}, n \times \mathrm{step}, 0)$。两者看起来等价，但如果不先化简，Z3 会把两边当成两个不同的 $32\times 32$ 位变量乘法去展开成底层布尔电路，结果跑满 10 秒都会超时。我们在生成摘要时，先用 Z3 的 \code{som}（展开合并同类项）把 $(n-1)+1$ 化简成 $n$，再把乘法写到 \code{ite} 分支内部形成 $v + \ite(\mathrm{exit}, 0, n \times \mathrm{step})$。这样两边共用完全一样的乘法子项，Z3 只需 56\,ms 就能瞬间证明等价。
+
+\subsection{合并差异求解、多反例生成与覆盖检查}
+
+分析完两版方法后，\code{Analysis} 把旧版的所有返回路径合成一个总条件 $C_{\mathrm{old}}$ 和总返回值表达式 $R_{\mathrm{old}}$，新版同理得到 $(C_{\mathrm{new}}, R_{\mathrm{new}})$。由于同一个输入在确定性方法里最多只会从一个返回点退出，合并后的单次差异查询与逐对枚举所有路径组合完全等价。
+
+当返回类型是一维数组时，不需要引入复杂的全称量词，只要新增一个 32 位下标变量 $idx$，写一条不带量词的公式就能同时判断差异和等价：
+\begin{equation}
+\begin{aligned}
+\Delta_{\mathrm{arr}} \;\triangleq\;& (\mathrm{null}_{\mathrm{old}} \neq \mathrm{null}_{\mathrm{new}}) \\
+&\lor \Big(\neg\mathrm{null}_{\mathrm{old}} \wedge \big(\mathrm{len}_{\mathrm{old}} \neq \mathrm{len}_{\mathrm{new}} \lor (0 \le idx < \mathrm{len}_{\mathrm{old}} \wedge A_{\mathrm{old}}[idx] \neq A_{\mathrm{new}}[idx])\big)\Big).
+\end{aligned}
+\end{equation}
+如果这条公式有解，就说明存在输入使两版数组长度不同，或者在某个合法位置 $idx$ 上元素不同；如果无解，就等价于所有合法输入下的返回数组长度相同且每个元素都相等。
+
+求解器里一直保留输入范围约束 $D$，每次查询只作为临时假设传入。若用户设置了 \code{--max-witnesses} 大于 1，每确认一个反例 $\mathbf{m}$，工具就加一条排除条件 $\neg(\mathbf{x} = \mathbf{m})$ 继续求解，直到凑齐指定数量的互不相同反例。解 64 位 \code{long} 模型时，使用 \path{BitVecNum.getBigInteger().longValue()} 避免负 64 位整数在 \code{getLong()} 上报错。若差异查询无解且没有截断或隐患记录，工具最后再查一次 $D \wedge \neg(C_{\mathrm{old}} \wedge C_{\mathrm{new}})$；只有确认“没有遗漏任何输入”也无解时，才判定 \code{EQUIVALENT\_IN\_DOMAIN}。
+
+\subsection{常驻子 JVM 隔离回放与回归测试生成}
+
+早期版本每确认一个反例，都要新启动一次子 JVM，单次进程启动就要花 250\,ms 左右。重构后的 \code{Replay} 改为维护一个\textbf{常驻子 JVM 工作进程}，按需启动，主进程退出时自动关闭：
+\begin{enumerate}
+    \item 子进程启动后把标准输出和标准错误重定向到空流，只留一条专用通道回传 Base64 编码的协议消息，目标代码里的打印语句不会干扰结果；同时关闭 JAR 缓存，避免锁住文件。
+    \item 每次回放时，子进程分别为旧版和新版新建独立的 \code{URLClassLoader}（调用完立即关闭），并把数组参数各自深拷贝一份再传入，防止旧版修改数组影响到新版。
+    \item 父进程用超时机制等待回放结果。万一目标类的静态初始化块卡死或者方法进入死循环，父进程立即强杀子进程并清空连接，下次调用时自动拉起一个新的工作进程继续工作。
+\end{enumerate}
+
+反例核实通过后，\code{Regression} 自动生成 JUnit 5 测试文件：基础类型用 \code{assertEquals}，数组类型用 \code{assertArrayEquals}，多反例则生成多个独立的 \code{@Test} 方法。生成的测试只调用新版方法，把旧版实际返回值写死为期望值，运行时不需要 JavaDiff、Z3 或旧版本代码。复用输出目录时，工具只清理带有自动生成头注释的旧测试文件，不会误删用户的手工文件；如果被测类名恰好叫 \code{JavaDiffRegressionTest}，则自动改用 \code{JavaDiffBaselineTest} 避免重名。
+
+% ============================================================
+\section{工程实现、选型取舍与使用方式}
+% ============================================================
+
+\subsection{代码结构与命令行用法}
+
+主代码位于 \code{src/main/java/javadiff/}，共 14 个类、2,373 行；测试与实验代码位于 \code{src/test/java/javadiff/}，共 6 个类、1,067 行。各核心模块的职责见表~\ref{tab:modules}。
+
+\begin{table}[htbp]
+\centering
+\caption{JavaDiff 核心源码模块与代码行数（共 14 个类，2,373 行）}
+\label{tab:modules}
+\footnotesize
+\renewcommand{\arraystretch}{1.1}
+\begin{tabularx}{\textwidth}{l r L}
+\toprule
+\textbf{模块文件} & \textbf{行数} & \textbf{主要职责} \\
+\midrule
+\code{SymbolicExecutor.java} & 603 & 按 $(\mathrm{round},\mathrm{pc})$ 调度的字节码符号执行、数组堆、状态合并、常量跳过与安全降级 \\
+\code{Analysis.java} & 397 & 分析编排、Z3 增量求解、数组/基础类型差异查询、多反例排除与覆盖检查 \\
+\code{ValueType.java} & 250 & 6 种基础类型与 6 种一维数组的描述符解析、文本编解码、深拷贝与 Java 字面量格式化 \\
+\code{Replay.java} & 209 & 常驻子 JVM 隔离回放进程、双 \code{URLClassLoader} 调用与超时强杀恢复 \\
+\code{Target.java} & 187 & 目录/\code{.jar} 类路径读取、无初始化权限校验、签名自动/显式匹配与辅助方法查找 \\
+\code{CounterLoop.java} & 160 & 严格/闭界计数循环识别、线性累加摘要、溢出风险检查与公式化简 \\
+\code{Main.java} & 154 & 命令行参数解析、结果打印、\code{result.json} 写入与输出目录清理 \\
+\code{IntOps.java} & 137 & 32/64 位整数运算、窄化转换及 \code{Math}/\code{Integer}/\code{Long} 常用纯函数编码 \\
+\code{Domain.java} / \code{Spec.java} & 145 & 按参数独立指定范围 \code{--domains} 的解析校验与分析配置记录 \\
+\code{Regression.java} / \code{Trace.java} & 99 & JUnit 5 测试代码生成与反例分支轨迹还原 \\
+\code{Result.java} / \code{Incomplete.java} & 32 & 状态与退出码枚举、统计字段、反例记录与未决异常 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+在 Linux（x86\_64 / ARM64，JDK 17 或 21）下，通过以下常用命令即可完成构建、测试、单/双目录对比、数组对比以及多反例生成：
+
+\begin{lstlisting}[language=bash]
+# 1. 构建命令行程序并运行全部 82 个自动化测试
+./gradlew clean test
+
+# 2. 单目录临界条件对比（方法无重载时可省略 --arity / --sig）
+./build/install/javadiff/bin/javadiff --classes "build/demo" \
+  --old "demo.Shipping#feeOld" --new "demo.Shipping#feeNew" \
+  --min 0 --max 200 --out "build/diff"
+
+# 3. 双构建目录同名类对比（store.Pricing#quote 的私有 switch 分支变化）
+javac --release 17 -g -d build/v1 examples/versions/old/store/Pricing.java
+javac --release 17 -g -d build/v2 examples/versions/new/store/Pricing.java
+./build/install/javadiff/bin/javadiff --old-classes "build/v1" --new-classes "build/v2" \
+  --old "store.Pricing#quote" --new "store.Pricing#quote" --min 0 --max 50 --out "build/pricing"
+
+# 4. 数组返回方法对比，以及按参数分别设范围 + 一次生成 3 个不同反例
+./build/install/javadiff/bin/javadiff --classes "build/demo" \
+  --old "demo.ExtendedCases#reverseCopy" --new "demo.ExtendedCases#brokenReverse" \
+  --max-array-len 5 --out "build/diff-array"
+./build/install/javadiff/bin/javadiff --classes "build/demo" \
+  --old "demo.Rules#inRange(int,int)" --new "demo.Rules#exclusive(int,int)" \
+  --domains "50..60,55..70" --max-witnesses 3 --out "build/diff-multi"
+\end{lstlisting}
+
+\subsection{关键设计取舍与工作归属}
+
+项目在三个关键工程点上做了明确取舍（表~\ref{tab:tradeoffs}）。
+
+\begin{table}[htbp]
+\centering
+\caption{主要技术选型取舍与原因}
+\label{tab:tradeoffs}
+\footnotesize
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{l l L}
+\toprule
+\textbf{选型维度} & \textbf{实际采用 vs 备选} & \textbf{取舍原因与正确性保障} \\
+\midrule
+字节码前端 & ASM 9.8 直接读取 vs Tai-e IR & 只需分析两个入口和它们直接调用的静态方法，不必加载整个程序的类层次结构，启动开销小；自行维护操作数栈和局部变量语义，通过 82 项测试与子 JVM 回放双向把关。 \\
+求解器接口 & Z3 4.15.4 原生 API vs JavaSMT & 复用 SoSy-Lab 跨平台原生包（无需用户预装 Z3），直接调 Z3 API 方便使用 \code{bv\_ite2id}、\code{som} 化简与数组 \code{ite}；代价是与 Z3 绑定更紧。 \\
+反例回放 & 常驻子 JVM vs 每次冷启 / 同进程反射 & 同进程线程无法安全强杀卡死的 \code{<clinit>}；常驻子进程既保留了超时强杀与双类加载器隔离，又把单次回放耗时从约 250\,ms 降到了几毫秒。 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{课程来源与原创划分}：控制流分析、函数摘要、SMT 位向量求解与符号执行来自课程第 7--8、13、14 讲；分支状态复制和增量求解思路参考了实验 B1；Gradle Wrapper 9.7.1 与跨平台 Z3 依赖配置沿用了课程工程的做法。第三方依赖版本全部固定在 \code{build.gradle} 中（ASM 9.8、Z3 4.15.4、Gson 2.13.1、JUnit Platform Console 1.12.2）。除此之外的共享输入建模、多类型与一维数组符号堆、状态合并、常量跳过、增强计数循环摘要、数组差异与覆盖校验、常驻子 JVM 回放、多反例 JUnit 测试生成以及双基线评测程序均为本项目独立实现。
+
+% ============================================================
+\section{典型案例分析}
+% ============================================================
+
+\subsection{三个开源库策略改编案例}
+
+\code{examples/demo/LibraryCases.java} 从三个常用开源库中摘取了核心整数判断与循环逻辑，去掉对象配置与异常构造，用整数返回值代替状态码。\textbf{需要说明的是，下面的差异版本（D）都是为了评测主动构造的改动，不代表原开源库存在这些缺陷。}
+\begin{enumerate}
+    \item \textbf{OpenJDK 21 区间越界检查（\code{validSlice}）}：改编自 \path{Preconditions.checkFromIndexSize}。旧版用减法 \code{size <= length - offset} 防溢出；变异版改成 \code{offset + size <= length}，当两个大非负数相加溢出变成负数时，反而会误判合法。JavaDiff 找到了反例 \code{[1073741984, 1073741825, 32]}，也在完整 32 位域上证明了检查 \code{end >= offset \&\& end <= length} 的重写版 \code{checkEnd} 与旧版等价。
+    \item \textbf{Netty 4.1.42 缓冲区翻倍扩容（\code{capacity}）}：改编自 \path{AbstractByteBufAllocator.calculateNewCapacity} 的小容量扩容策略。把循环条件 \code{while (bytes < required)} 改成 \code{<=} 后，外层还有一句 \code{Math.min(bytes, limit)}；如果 \code{limit} 刚好等于 64，多扩一次得到的 128 会被上限截回 64 而看不到差异。JavaDiff 把循环和 \code{Math.min} 放在一起求解，自动避开遮蔽情形，找到反例 \code{required = 64, limit = 193}（旧值 64、新值 128），并证明 \code{do-while} 重写版 \code{growIfNeeded} 等价。
+    \item \textbf{Spring 6.2.8 指数退避重试（\code{retryDelay}）}：改编自 \path{ExponentialBackOff}。把 \code{attempt >= 6} 改成 \code{> 6} 后，工具跨过私有方法 \code{backoff} 找到唯一反例 \code{attempt = 6}（旧值 \code{-1}，新值 \code{1500}）；同时证明提前返回上限 1500 的 \code{stopAtCap} 与旧版等价。
+\end{enumerate}
+
+\subsection{64 位整数、一维数组与双目录同名类案例}
+
+\begin{itemize}
+    \item \textbf{64 位无分支溢出检查（\code{ExtendedCases\#safeAddLong} vs \code{xorAddLong}）}：旧版用 \code{Long.MAX\_VALUE - a} 和 \code{Long.MIN\_VALUE - a} 判断加减溢出，重写版换成位运算技巧 \code{((a \textasciicircum{} r) \& (b \textasciicircum{} r)) < 0}。JavaDiff 在完整 $2^{128}$ 规模的 64 位输入空间上，用 540\,ms 证明了两者严格等价。
+    \item \textbf{一维数组逆序与 \code{void} 辅助方法（\code{reverseCopy} vs \code{brokenReverse} / \code{directReverse}）}：旧版在循环里调用 \code{private static void swap(int[], int, int)} 就地交换元素；变异版把条件误写成 \code{lo + 1 < hi}，导致偶数长度数组最中间那一对元素漏掉未交换。JavaDiff 自动找到 4 元素数组反例并生成 \code{assertArrayEquals} 测试，同时证明直接按对称下标复制的 \code{directReverse} 在长度不超过 5 时与旧版完全一致。
+    \item \textbf{两次构建中的同名类（\code{store.Pricing\#quote}）}：\code{examples/versions/old/store/} 和 \code{new/store/} 里的两个类名字完全相同，区别只在私有方法 \code{centsPerUnit} 的 \code{switch} 中把 \code{case 20} 的返回值从 3 改成了 4。这种改动发生在完全相同的控制流路径上，靠分支覆盖率根本看不出来；JavaDiff 通过两个类加载器隔离加载，直接捕获反例 \code{[32, 20]}（旧值 96、新值 128）。
+\end{itemize}
+
+% ============================================================
+\section{实验评测与结果分析}
+% ============================================================
+
+\subsection{评测数据集与真值核对}
+
+\code{evaluation/cases.csv} 包含 \textbf{20 个基础方法}，每个配对一个差异版（\code{D}）和一个等价版（\code{E}），共 \textbf{40 对}用例（表~\ref{tab:dataset}）。01--15 组是 32 位 \code{int} 与开源库策略基准，16--20 组是新增的 64 位 \code{long}、子字类型与布尔返回、一维数组查找与逆序返回，以及闭界符号步长计数循环。
+
+对于范围较小的 8 组（16 对），实验程序直接在 JVM 上遍历全部输入算出真值。其余 12 组（24 对）输入空间过大，D 版本均用预先给定的输入实测确认确实不同，E 版本用代数推导或循环不变式确立等价。需要强调的是，08E（\code{stock} vs \code{balance}）在 $[0, 60]^2$ 内全枚举完全一致，但如果放到完整 \code{int} 域取 \code{(MIN\_VALUE, 1)}，先减法会下溢成正数，结果就不同了——这正说明小范围一致不能直接推广到全域。
+
+\begin{table}[htbp]
+\centering
+\caption{20 组（40 对）评测用例的分类、签名、输入范围与真值依据}
+\label{tab:dataset}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\textwidth}{l l l L L}
+\toprule
+\textbf{组与分析特性（基础方法）} & \textbf{签名} & \textbf{输入范围 / 数组上界} & \textbf{D 版本（差异依据 / 占比）} & \textbf{E 版本（等价依据）} \\
+\midrule
+01 单边界谓词（\code{feeOld}） & \code{(I)I} & $[0,200]$ & \code{feeNew}：仅 $x=100$（$1/201$） & \code{feeRewrite}：互补分支反转（全枚举） \\
+02 双参合取区间（\code{inRange}） & \code{(II)I} & $[0,200]$ & \code{exclusive}：$x=\mathrm{limit}$（$201/40401$） & \code{renamed}：仅参数改名（全枚举） \\
+03 三参嵌套分支（\code{maximum}） & \code{(III)I} & 全 32 位域 & \code{wrongMax}：反例 \code{(2,1,3)} & \code{runningMax}：前缀最大值不变式 \\
+04 加法上溢判断（\code{grows}） & \code{(I)I} & 全 32 位域 & \code{always}：反例 \code{MAX\_VALUE} & \code{hasRoom}：$x+1>x \iff x\neq 2^{31}-1$ \\
+05 最小整数取负（\code{negate}） & \code{(I)I} & 全 32 位域 & \code{saturate}：反例 \code{MIN\_VALUE} & \code{subtract}：模 $2^{32}$ 下 $0-x \equiv -x$ \\
+06 双侧分段截断（\code{clamp}） & \code{(I)I} & $[-32,32]$ & \code{wider}：上界改 21（$12/65$） & \code{clipped}：交换上下界顺序（全枚举） \\
+07 短路或判断（\code{outside}） & \code{(I)I} & $[-20,20]$ & \code{earlier}：仅 $x=7$（$1/41$） & \code{inside}：德摩根律反转（全枚举） \\
+08 局部域减法（\code{stock}） & \code{(II)I} & $[0,60]$ & \code{shortage}：负差返 $-1$（$1830/3721$） & \code{balance}：域内减法无溢（全枚举） \\
+09 三参模加封顶（\code{credit}） & \code{(III)I} & 全 32 位域 & \code{movedTerm}：反例 \code{(MAX,1,10)} & \code{capped}：模加法交换律 \\
+10 双参等式条件（\code{transfer}） & \code{(II)I} & 全 32 位域 & \code{positiveOnly}：反例 \code{(-1,-1)} & \code{byDifference}：$\mathrm{to}-\mathrm{from}=0$ \\
+11 开源防溢出切片（\code{validSlice}） & \code{(III)I} & 全 32 位域 & \code{addFirst}：反例 \code{(MAX,1,MAX)} & \code{checkEnd}：非负溢必小于起点 \\
+12 开源倍增循环（\code{capacity}） & \code{(II)I} & $[0,1024]$ & \code{growOnEqual}：多扩（$3136/1050625$） & \code{growIfNeeded}：入口判断+\code{do-while} \\
+13 开源退避循环（\code{retryDelay}） & \code{(I)I} & $[-2,10]$ & \code{extraRetry}：仅 $6$（$1/13$） & \code{stopAtCap}：达上限提前返回 \\
+14 百万次计数循环（\code{parkingFee}） & \code{(II)I} & $[0,10^6]$ & \code{higherRate}：反例 \code{(1,0)} & \code{directFee}：归纳 $c_0 + 3k$ \\
+15 16 位逐位汇聚（\code{activeFlags}） & \code{(I)I} & $[0,65535]$ & \code{skipTopBit}：漏高位（$32768/65536$） & \code{countBits}：右移掩码求和 \\
+\midrule
+16 64 位饱和加法（\code{safeAddLong}） & \code{(JJ)J} & 全 64 位域 & \code{rawAddLong}：反例 \code{(MAX\_L,1)} & \code{xorAddLong}：无分支 XOR 判溢恒等式 \\
+17 子字与布尔返回（\code{validAsciiHeader}） & \code{(BCZ)Z} & 全类型域 & \code{looseAsciiHeader}：\code{(0,128,true)} & \code{rewriteAsciiHeader}：位掩码化简 \\
+18 一维数组查找（\code{firstIndexOf}） & \code{([II)I} & 全 32 位 / $L\le 6$ & \code{skipLastIndexOf}：反例 \code{[5],5} & \code{whileIndexOf}：等价 \code{while} 重写 \\
+19 数组逆序返回（\code{reverseCopy}） & \code{([I)[I} & 全 32 位 / $L\le 5$ & \code{brokenReverse}：反例 \code{[1,2]} & \code{directReverse}：下标映射等价 \\
+20 闭界符号步长循环（\code{linearAccum}） & \code{(III)I} & $[0,10^6]$ & \code{offByOneAccum}：反例 \code{(1,5,0)} & \code{closedAccum}：归纳 $c_0 + n\cdot s$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{实验设置与两种随机对照方法}
+
+在 Linux 仓库根目录运行 \code{./gradlew experiment} 就能复现全部 40 对评测（新结果保存在 \code{build/experiment/results.csv}，不会覆盖仓库里的归档记录）。后文表格引用的归档数据 \code{evaluation/results.csv} 采集自 Windows 11 x64（构建 26300）、Intel Core i9-14900HX、Oracle JDK 21.0.12.1、Gradle 9.7.1 与 Z3 4.15.4 环境；在 Linux 上复现时，所有判定状态、二次回放与 JUnit 测试结果都完全一致，只有耗时和随机采样次数会随机器性能有所不同。
+
+正式计时前，实验程序先跑一次预热，消除 Z3 动态库加载和 JVM 编译带来的冷启动干扰。随后每对方法在统一的 \textbf{2,000\,ms} 预算下分别运行三种策略：
+\begin{enumerate}
+    \item \textbf{JavaDiff}：从创建分析对象到释放 Z3 上下文的完整耗时，包括符号执行、求解、覆盖检查和子 JVM 回放。
+    \item \textbf{均匀随机测试}（Uniform Random）：固定随机种子 \code{20261213}，在输入范围和数组长度 $[0, L_{\max}]$ 上均匀随机抽样，通过预先解析好的 \code{MethodHandle} 直接调用两版方法，一找到差异就停。
+    \item \textbf{边界偏置随机测试}（Boundary-Biased Random）：同种子同预算，但更贴近工程实践——每个数值参数有 20\% 概率直接挑极值或零点附近的值 $\{l, u, 0, \pm 1, l+1, u-1\}$，数组长度也有 20\% 概率抽空数组或满长数组。
+\end{enumerate}
+
+\subsection{实测结果汇总}
+
+表~\ref{tab:summary} 汇总了三种方法在 40 对样例上的总体表现，并附带了优化前原 30 对的历史记录作为参照；图~\ref{fig:perf} 展示了常驻子 JVM 和常量跳过带来的性能收益；图~\ref{fig:all40} 和表~\ref{tab:percase} 给出了全部 20 组的逐例耗时与对比明细。
+
+\begin{table}[htbp]
+\centering
+\caption{40 对评测总体三方对照与原 30 对优化前后对比（均含全部样本）}
+\label{tab:summary}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{L r r r r}
+\toprule
+\textbf{评测指标} & \textbf{JavaDiff (40对)} & \textbf{均匀随机 (40对)} & \textbf{边界随机 (40对)} & \textbf{优化前 (原30对)} \\
+\midrule
+真实差异检出（D 组） & \textbf{20 / 20 (100\%)} & 16 / 20 (80\%) & 20 / 20 (100\%) & 15 / 15 (100\%) \\
+等价严格证明（E 组） & \textbf{20 / 20 (0 误报)} & 0 / 20（无法证明） & 0 / 20（无法证明） & 15 / 15 (0 误报) \\
+确认 / 二次回放 / JUnit 闭环 & \textbf{20 / 20 / 20} & — & — & 15 / 15 / 15 \\
+总耗时（ms） & \textbf{3,931}（原30对 \textbf{2,145}） & 48,037 & 40,020 & 5,817 \\
+D 组中位 / 均值（ms） & \textbf{54.5} / 79.6（原15组 \textbf{47}） & 0 / 401.9 & 0 / 1.0 & 289 / 319.2 \\
+E 组中位 / 均值（ms） & \textbf{49.5} / 117.0（原15组 \textbf{46}） & 2,000 / 2,000 & 2,000 / 2,000 & 31 / 68.6 \\
+Z3 实际调用 / 跳过次数 & \textbf{749} / \textbf{378}（原30对 418/139） & — & — & 557 / 0 \\
+动态采样总次数 & — & 183,607,401 & 129,973,999 & — \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{minipage}[t]{0.48\textwidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    width=0.96\textwidth, height=5.1cm,
+    bar width=9pt,
+    enlarge x limits=0.2,
+    ylabel={耗时 / ms},
+    symbolic x coords={30对总计, D组总计, D组中位, 01D冷启},
+    xtick=data,
+    x tick label style={font=\scriptsize},
+    y tick label style={font=\scriptsize},
+    ylabel style={font=\scriptsize},
+    ymin=0, ymax=6800,
+    nodes near coords,
+    nodes near coords style={font=\tiny, anchor=south},
+    legend style={at={(0.5,1.03)}, anchor=south, font=\scriptsize, draw=black!40, legend columns=1},
+    ymajorgrids=true, grid style={dashed, black!25}
+]
+\addplot[fill=black!22, draw=black!75] coordinates {(30对总计,5817) (D组总计,4788) (D组中位,289) (01D冷启,703)};
+\addplot[fill=black!75, draw=black] coordinates {(30对总计,2145) (D组总计,818) (D组中位,47) (01D冷启,41)};
+\legend{优化前（每次重启子 JVM）, 优化后（常驻子 JVM + 常量跳过）}
+\end{axis}
+\end{tikzpicture}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\textwidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    width=0.96\textwidth, height=5.1cm,
+    bar width=8pt,
+    enlarge x limits=0.16,
+    ylabel={Z3 求解调用次数},
+    symbolic x coords={原30对, 15D, 15E, 19D, 19E},
+    xtick=data,
+    x tick label style={font=\scriptsize},
+    y tick label style={font=\scriptsize},
+    ylabel style={font=\scriptsize},
+    ymin=0, ymax=650,
+    nodes near coords,
+    nodes near coords style={font=\tiny, anchor=south},
+    legend style={at={(0.5,1.03)}, anchor=south, font=\scriptsize, draw=black!40, legend columns=1},
+    ymajorgrids=true, grid style={dashed, black!25}
+]
+\addplot[fill=black!18, draw=black!70] coordinates {(原30对,557) (15D,129) (15E,102) (19D,197) (19E,138)};
+\addplot[fill=black!70, draw=black] coordinates {(原30对,418) (15D,63) (15E,34) (19D,91) (19E,67)};
+\legend{未启用跳过（实际 + 跳过）, 启用常量条件跳过}
+\end{axis}
+\end{tikzpicture}
+\end{minipage}
+\caption{性能优化效果对比：左图为原 30 对样例的耗时下降，右图为常量条件跳过减少的 Z3 调用次数（19D/19E 为数组逆序用例）}
+\label{fig:perf}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.98\textwidth, height=5.2cm,
+    ylabel={单次分析耗时 / ms},
+    xlabel={评测组编号（01--15 为 32 位 \code{int}，16--20 为 \code{long}/子字/数组/增强循环）},
+    symbolic x coords={01,02,03,04,05,06,07,08,09,10,11,12,13,14,15,16,17,18,19,20},
+    xtick=data,
+    x tick label style={font=\scriptsize},
+    y tick label style={font=\scriptsize},
+    xlabel style={font=\scriptsize},
+    ylabel style={font=\scriptsize},
+    ymin=0, ymax=640,
+    ymajorgrids=true, grid style={dashed, black!25},
+    legend style={at={(0.5,1.03)}, anchor=south, font=\scriptsize, legend columns=2, draw=black!40}
+]
+\addplot[ybar, bar width=6pt, fill=black!35, draw=black!80] coordinates {
+    (01,41) (02,47) (03,50) (04,38) (05,39) (06,36) (07,44) (08,40) (09,63) (10,36)
+    (11,64) (12,80) (13,94) (14,47) (15,99) (16,93) (17,59) (18,167) (19,384) (20,70)
+};
+\addplot[color=black, thick, mark=*, mark size=1.8pt] coordinates {
+    (01,39) (02,35) (03,198) (04,33) (05,27) (06,34) (07,49) (08,37) (09,50) (10,32)
+    (11,558) (12,94) (13,46) (14,30) (15,65) (16,540) (17,71) (18,109) (19,237) (20,56)
+};
+\legend{差异组 D 耗时（含子 JVM 回放）, 等价组 E 耗时（纯符号证明）}
+\end{axis}
+\end{tikzpicture}
+\caption{JavaDiff 在全部 20 组（40 对）样例上的实测耗时}
+\label{fig:all40}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{20 组（40 对）逐例实测明细（全部 E 组均证明等价；全部 D 组回放与 JUnit 闭环均通过）}
+\label{tab:percase}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.06}
+\begin{tabularx}{\textwidth}{c r r c c L l l}
+\toprule
+\textbf{组} & \textbf{D (ms)} & \textbf{E (ms)} & \textbf{D 求解/跳过} & \textbf{E 求解/跳过} & \textbf{JavaDiff 实测反例（旧值 $\to$ 新值）} & \textbf{均匀随机（D）} & \textbf{边界随机（D）} \\
+\midrule
+01 & 41 & 39 & 5 / 0 & 6 / 0 & \code{[100]}（\code{0 -> 8}） & 235 次 & 123 次 \\
+02 & 47 & 35 & 9 / 0 & 10 / 0 & \code{[76, 76]}（\code{1 -> 0}） & 140 次 & 143 次 \\
+03 & 50 & 198 & 13 / 0 & 12 / 0 & \code{[-1691342845, ...]}（大 32 位） & 3 次 & 16 次 \\
+04 & 38 & 33 & 3 / 0 & 6 / 0 & \code{[2147483647]}（\code{0 -> 1}） & \textbf{11.1M 未中} & 3 次 \\
+05 & 39 & 27 & 3 / 0 & 2 / 0 & \code{[-2147483648]}（\code{MIN -> MAX}） & \textbf{10.1M 未中} & 61 次 \\
+06 & 36 & 34 & 9 / 0 & 10 / 0 & \code{[32]}（\code{20 -> 21}） & 4 次 & 2 次 \\
+07 & 44 & 49 & 9 / 0 & 10 / 0 & \code{[7]}（\code{0 -> 2}） & 44 次 & 22 次 \\
+08 & 40 & 37 & 5 / 0 & 6 / 0 & \code{[0, 33]}（\code{0 -> -1}） & 3 次 & 1 次 \\
+09 & 63 & 50 & 5 / 0 & 6 / 0 & \code{[1766210344, ...]}（溢出） & 5 次 & 6 次 \\
+10 & 36 & 32 & 7 / 0 & 6 / 0 & \code{[-2147483647, -2147483647]} & \textbf{8.6M 未中} & 43 次 \\
+11 & 64 & 558 & 13 / 0 & 16 / 0 & \code{[1073741984, 1073741825, 32]} & 24 次 & 22 次 \\
+12 & 80 & 94 & 35 / 0 & 42 / 0 & \code{[64, 193]}（\code{64 -> 128}） & 46 次 & 1,297 次 \\
+13 & 94 & 46 & 34 / 1 & 34 / 4 & \code{[6]}（\code{-1 -> 1500}） & 19 次 & 16 次 \\
+14 & 47 & 30 & 1 / 0 & 4 / 0 & \code{[1, 82497]}（\code{82500 -> 82501}） & 1 次 & 1 次 \\
+15 & 99 & 65 & 63 / 66 & 34 / 68 & \code{[32768]}（\code{1 -> 0}） & 2 次 & 1 次 \\
+\midrule
+16 & 93 & 540 & 9 / 0 & 14 / 0 & \code{[-6.47e18, -5.64e18]}（64 位下溢） & 7 次 & 8 次 \\
+17 & 59 & 71 & 17 / 0 & 18 / 0 & \code{[0, 128, true]}（\code{false -> true}） & 65,372 次 & 45,093 次 \\
+18 & 167 & 109 & 54 / 30 & 54 / 32 & \code{[[1,1,1,1,1,0], 0]}（\code{5 -> -1}） & \textbf{2.86M 未中} & 194 次 \\
+19 & 384 & 237 & 91 / 106 & 67 / 71 & 4 元 \code{int[]}（中间一对未交换） & 2 次 & 3 次 \\
+20 & 70 & 56 & 2 / 0 & 5 / 0 & \code{[3, 24, 475713]}（闭界差 1 次） & 1 次 & 1 次 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{结果分析与讨论}
+
+\textbf{1. 和随机测试相比，符号执行强在哪里？}
+均匀随机测试跑了 1.83 亿次采样，还是漏掉了 4 个差异：\code{04D} 和 \code{05D} 在 32 位空间里只有唯一一个触发值（命中率 $1/2^{32}$）；\code{10D} 要求两个参数相等且不大于 0（命中率 $(2^{31}+1)/2^{64}$）；数组查找 \code{18D} 要求 32 位目标值正好等于数组最后一个元素，跑了 286 万次依然没撞上。
+
+换成更强的边界偏置随机测试后，靠优先挑 0、$\pm 1$ 和最大最小值，它确实补抓了这 4 例，做到了 20/20 差异检出。但对比也暴露出随机测试的两个硬伤：第一，\textbf{无法证明等价}——在 20 个等价样例上跑满 40,000\,ms 依然只能报 \code{NOT\_FOUND}，而 JavaDiff 只花 2,340\,ms 就全部给出了逻辑证明；第二，\textbf{遇到不在边界上的特定值依然很吃力}——例如 \code{17D} 要求 \code{code = 128} 且 \code{tag} 为非负偶数，虽然只是 16 位字符，边界偏置测试还是抽了 45,093 次才命中，要是换到 32 位内部常量就基本退化成盲搜了。
+
+\textbf{2. 性能优化带来了多少提升？}
+在完全相同的 01--15 组（30 对）上，优化前总耗时 5,817\,ms，优化后降到 \textbf{2,145\,ms}（提速 2.71 倍）。受益最大的是需要回放的 15 个 D 用例：总耗时从 4,788\,ms 降到 \textbf{818\,ms}（提速 5.85 倍），中位耗时从 289\,ms 降到 \textbf{47\,ms}（下降 83.7\%），全部在 100\,ms 以内结束。常量条件跳过在 40 对里共省下了 \textbf{378 次} Z3 求解（占总检查次数的 33.5\%），在循环较多的样例上尤其明显：\code{15D} 从 129 次降到 63 次，\code{15E} 从 102 次降到 34 次，\code{19D} 和 \code{19E} 也各自减少了一半以上。哪怕把数据集扩到 40 对，总耗时（3,931\,ms）仍然远低于优化前的 30 对耗时。
+
+\textbf{3. 状态合并、循环摘要和最慢样例分析：}
+全部 40 对合计记录旧版 106 个、新版 98 个返回状态，对应 546 种组合，工具只发了 \textbf{40 次}差异查询（总计 749 次实际 Z3 调用、127 次状态合并、6 次循环摘要和 49 次辅助方法调用）。\code{20E} 是百万次闭界符号步长循环，靠循环摘要和公式化简只花 56\,ms 就完成了等价证明。耗时最长的两个等价样例是 \code{11E}（558\,ms）和 \code{16E}（540\,ms）：它们分支很少，但要证明 32 位或 64 位整数加减溢出检查的两种写法完全等价，Z3 需要做较深的比特级推导。
+
+\textbf{4. 自动化验收与回归测试独立性：}
+\code{./gradlew clean test} 共运行 \textbf{82 个自动化测试}（\code{AnalysisTest} 62、\code{CliTest} 4、\code{ExtensionTest} 16），全部通过。覆盖范围包括 T01--T13 基础验收项、64 位 \code{long} 与子字转换、一维数组别名与条件写入、除零/越界降级、内建 JDK 方法、\code{.jar} 类路径、独立参数域、多反例以及子 JVM 超时重启。对全部 20 个差异样例，测试程序都在干净的隔离目录里只保留新版方法和 JUnit，先确认生成的测试在新版上报错失败，再把旧方法体换回去、不重编测试直接重跑，确认全部通过。
+
+% ============================================================
+\section{局限性、未决案例与后续方向}
+% ============================================================
+
+\subsection{一个典型的 \code{UNKNOWN} 案例}
+
+把等价方法对 \code{demo.LibraryCases\#retryDelay} 与 \code{stopAtCap}（范围 $[-2, 10]$）的循环展开上限故意压低到 \code{--max-unroll 2}，在 Linux 下运行：
+\begin{lstlisting}[language=bash]
+./build/install/javadiff/bin/javadiff --classes "build/demo" \
+  --old "demo.LibraryCases#retryDelay" --new "demo.LibraryCases#stopAtCap" \
+  --arity 1 --min -2 --max 10 --max-unroll 2 --out "build/retry-limit"
+\end{lstlisting}
+实测输出如下（退出码 \code{3}）：
+\begin{lstlisting}
+UNKNOWN: back edge limit 2 at demo.LibraryCases#backoff(I)I @8; back edge limit 2 at demo.LibraryCases#stopAtCap(I)I @14
+demo.LibraryCases#retryDelay vs demo.LibraryCases#stopAtCap | (I)I in [-2,10]
+paths=2/4 pairs=8 diffQueries=1 solverCalls=24 skipped=3 confirmed=0/0 elapsed=85ms
+merges=2 loopSummaries=0 calls=4
+\end{lstlisting}
+输入 \code{attempt = 3} 时循环要翻倍 3 次，上限设为 2 会把两边都截断。虽然已经覆盖的 8 种路径组合没有发现差异，但工具不会据此误判等价，而是明确报告截断位置并返回 \code{UNKNOWN}。去掉 \code{--max-unroll 2} 恢复默认上限 32 后，工具覆盖全部 12 种组合并返回 \code{EQUIVALENT\_IN\_DOMAIN}。
+
+\subsection{当前局限与改进方向}
+
+目前 JavaDiff 主要适合无副作用的数值计算和一维数组处理逻辑，以下方面还值得继续完善：
+\begin{itemize}
+    \item \textbf{对象、浮点与异常}：目前还不支持普通对象、字段读写、多维数组、浮点数以及显式 \code{try-catch}。后续可以把异常类型纳入返回模型，支持比较“一边正常返回、另一边抛异常”的情况。
+    \item \textbf{更通用的循环摘要与函数缓存}：带复杂分支或数组遍历的循环目前仍依赖有限展开和数组长度上界 $L_{\max}$。后续可以引入区间分析推导循环不变量，交给 Z3 校验；对多次调用的纯辅助方法也可以缓存摘要，减少重复计算。
+    \item \textbf{结合 Git 提交自动扫描}：可以增加 \code{--git <base>..<head>} 命令，自动编译两次提交并批量对比改动的静态方法，同时收集更多真实开源项目的历史修复补丁做评测。
+\end{itemize}
+
+% ============================================================
+\section{总结}
+% ============================================================
+
+本项目设计与实现了 Java 程序语义差异检测和回归测试生成工具 \textbf{JavaDiff}。工具直接分析字节码，支持 32/64 位整数、子字类型与一维数组，结合状态合并、常量条件跳过、计数循环摘要、覆盖完备性检查以及常驻子 JVM 隔离回放，既能精准定位稀疏边界与溢出反例并自动生成独立的 JUnit 5 回归测试，也能在指定范围内为等价重构提供逻辑证明。82 项自动化测试和 20 组 40 对双基线实验验证了工具的可靠性、效率提升与实用价值。
+
+% ============================================================
+\begin{thebibliography}{9}
+\footnotesize
+\bibitem{pku-sa} 北京大学《软件分析技术》课程讲义（控制流图、过程间分析、SMT 与符号执行），2026. \url{https://xiongyingfei.github.io/SA_new/2026/lectures.html}
+\bibitem{jvms21} Lindholm T, Yellin F, Bracha G, Buckley A, Smith D. \emph{The Java Virtual Machine Specification, Java SE 21 Edition}, Chapter 6. \url{https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-6.html}
+\bibitem{smtlib} Barrett C, Fontaine P, Tinelli C. \emph{The SMT-LIB Standard: Theories of Fixed-Size Bit-Vectors and Arrays}. \url{https://smt-lib.org/theories.shtml}
+\bibitem{z3} de Moura L, Bj{\o}rner N. Z3: An Efficient SMT Solver. \emph{TACAS}, 2008. \url{https://github.com/Z3Prover/z3}
+\bibitem{asm} OW2 Consortium. \emph{ASM 9.8 Java Bytecode Manipulation and Analysis Framework}. \url{https://asm.ow2.io/}
+\bibitem{junit} JUnit Team. \emph{JUnit 5.12.2 User Guide}. \url{https://docs.junit.org/5.12.2/user-guide/}
+\bibitem{oss} 开源策略参考源码：OpenJDK 21 \code{Preconditions}、Netty 4.1.42 \code{AbstractByteBufAllocator}、Spring Framework 6.2.8 \code{ExponentialBackOff}.
+\end{thebibliography}
+
+\end{document}
