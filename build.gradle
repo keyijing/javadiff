@@ -10,7 +10,10 @@ application {
 }
 
 sourceSets {
-    examples { java.srcDirs = ['examples'] }
+    examples {
+        java.srcDirs = ['examples']
+        java.exclude 'versions/**'
+    }
 }
 
 def ext = System.mapLibraryName('z3').tokenize('.').last()
