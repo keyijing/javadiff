@@ -210,6 +210,113 @@ JavaDiff 的分析流程分为输入校验、双版本符号执行、合并差�
 
 求得候选反例后，工具交由常驻子 JVM 进程实际运行核实：每次回放为新旧两版分别创建独立的类加载器，并传入深拷贝后的数组参数，保证互不干扰；若目标代码超时则强杀并自动重建子进程。确认差异后，工具自动生成不依赖自身环境的 JUnit 5 测试（基础类型用 \code{assertEquals}，数组用 \code{assertArrayEquals}），直接调用新版方法并以旧版实际返回值作为断言期望。
 
+\subsection{模块划分与调用流程}
+
+核心实现位于 \code{src/main/java/javadiff/} 目录下，按职责划分为入口与配置、字节码加载与主控、符号执行引擎、回放与测试生成四组模块。表~\ref{tab:modules} 列出各文件的核心职责，图~\ref{fig:modules} 展示模块之间的调用与数据流转关系。
+
+\begin{table}[!htbp]
+\centering
+\caption{\code{src/main/java/javadiff/} 各源码文件的职责分工}
+\label{tab:modules}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.04}
+\begin{tabularx}{\textwidth}{l l L}
+\toprule
+\textbf{所属层次} & \textbf{文件名} & \textbf{主要职责} \\
+\midrule
+入口与配置 & \code{Main.java} & 命令行入口，解析参数、调用分析主控、输出摘要并写出 \code{result.json} 与测试。 \\ \specialrule{0.2pt}{0.9pt}{0.9pt}
+ & \code{Spec.java} & 封装对比配置（类路径、方法、签名、范围、超时、循环与反例上限）并校验参数。 \\ \specialrule{0.2pt}{0.9pt}{0.9pt}
+ & \code{ValueType.java} & 定义支持的基础类型与一维数组，负责方法签名解析、位宽管理与值格式化。 \\ \specialrule{0.2pt}{0.9pt}{0.9pt}
+ & \code{Domain.java} & 表示单个参数或数组元素的取值闭区间，解析分参数范围并与默认范围求交。 \\ \specialrule{0.2pt}{0.9pt}{0.9pt}
+ & \code{Result.java} & 定义输出结果，包含四种判定状态与退出码、统计计数及确认后的反例详情。 \\
+\midrule
+加载与主控 & \code{Target.java} & 从目录或 \code{.jar} 读取字节码，不触发静态初始化完成权限校验并匹配方法。 \\ \specialrule{0.2pt}{0.9pt}{0.9pt}
+ & \code{Analysis.java} & 分析主控，构建共享符号输入与范围约束，调度符号执行、差异求解与覆盖校验。 \\
+\midrule
+符号执行引擎 & \code{SymbolicExecutor.java} & 前向字节码符号执行器，实现状态合并、一维数组堆、辅助方法内联与风险保护。 \\ \specialrule{0.2pt}{0.9pt}{0.9pt}
+ & \code{IntOps.java} & 将 32/64 位整数运算、位运算、类型转换及常用标准库纯函数转为位向量公式。 \\ \specialrule{0.2pt}{0.9pt}{0.9pt}
+ & \code{CounterLoop.java} & 识别单调计数循环并核查溢出安全，直接生成迭代次数与线性累加公式摘要。 \\ \specialrule{0.2pt}{0.9pt}{0.9pt}
+ & \code{Trace.java} & 用有向无环图记录合并后的分支与循环历史，求得反例后还原唯一执行路径。 \\ \specialrule{0.2pt}{0.9pt}{0.9pt}
+ & \code{Incomplete.java} & 内部异常类型，在遇到不支持操作、风险或超限时标记不完备，防止误判等价。 \\
+\midrule
+核实与生成 & \code{Replay.java} & 管理常驻子 JVM 进程，经双类加载器与数组深拷贝隔离核实反例，支持超时重启。 \\ \specialrule{0.2pt}{0.9pt}{0.9pt}
+ & \code{Regression.java} & 依据确认反例生成无外部依赖的 JUnit 5 回归测试，支持基础类型与数组断言。 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[
+    midbox/.style={rectangle, rounded corners=2.5pt, draw=barblue!85!black, fill=barblue!11,
+                text width=5.0cm, align=center, font=\footnotesize, minimum height=8.8mm, inner sep=3.5pt},
+    graybox/.style={rectangle, rounded corners=2.5pt, draw=black!55, fill=black!5,
+                text width=5.0cm, align=center, font=\footnotesize, minimum height=8.8mm, inner sep=3.5pt},
+    widebox/.style={rectangle, rounded corners=2.5pt, draw=barblue!85!black, fill=barblue!11,
+                text width=11.6cm, align=center, font=\footnotesize, minimum height=8.8mm, inner sep=3.5pt},
+    symhdr/.style={rectangle, rounded corners=2.5pt, draw=barblue!80!black, fill=barblue!9,
+                text width=11.0cm, align=center, font=\footnotesize, minimum height=8.4mm, inner sep=3.5pt},
+    subbox/.style={rectangle, rounded corners=2.5pt, draw=barblue!70!black, fill=white,
+                text width=2.45cm, align=center, font=\scriptsize, minimum height=8.6mm, inner sep=3pt},
+    repbox/.style={rectangle, rounded corners=2.5pt, draw=barorange!90!black, fill=barorange!11,
+                text width=2.9cm, align=center, font=\scriptsize, minimum height=10.4mm, inner sep=3pt},
+    outbox/.style={rectangle, rounded corners=2.5pt, draw=barteal!90!black, fill=barteal!12,
+                text width=2.9cm, align=center, font=\scriptsize, minimum height=10.4mm, inner sep=3pt},
+    arr/.style={-{Stealth[length=2.0mm]}, semithick, draw=black!72}
+]
+    % Row 1: Entry & Config
+    \node[midbox] (main) at (-3.3, 0) {\textbf{\code{Main.java}}\\命令行解析、流程入口与文件写出};
+    \node[graybox] (cfg) at (3.3, 0) {\textbf{\code{Spec} / \code{Domain} / \code{ValueType}}\\任务配置、参数区间与类型签名};
+
+    % Row 2: Coordinator & Loader
+    \node[midbox] (ana1) at (-3.3, -1.48) {\textbf{\code{Analysis.java}（初始化与调度）}\\构建共享符号输入与范围约束};
+    \node[midbox] (tgt) at (3.3, -1.48) {\textbf{\code{Target.java}}\\目录 / \code{.jar} 字节码加载与签名校验};
+
+    % Row 3: Symbolic Execution Engine container
+    \draw[rounded corners=3.5pt, dashed, draw=barblue!70, fill=barblue!4]
+        (-6.0, -2.50) rectangle (6.0, -4.82);
+    \node[symhdr] (sym) at (0, -3.02) {\textbf{\code{SymbolicExecutor.java}（双版本前向符号执行）}\\
+        分支状态合并 $\cdot$ 一维数组内存模型 $\cdot$ 常量跳过 $\cdot$ 除零/越界保护};
+    \node[subbox] (ops) at (-4.35, -4.22) {\textbf{\code{IntOps.java}}\\位向量与纯函数};
+    \node[subbox] (loop) at (-1.45, -4.22) {\textbf{\code{CounterLoop.java}}\\计数循环摘要};
+    \node[subbox] (trace) at (1.45, -4.22) {\textbf{\code{Trace.java}}\\分支轨迹图};
+    \node[subbox] (inc) at (4.35, -4.22) {\textbf{\code{Incomplete.java}}\\不完备标记};
+
+    % Row 4: Z3 Diff Solving & Coverage
+    \node[widebox] (ana2) at (0, -5.85) {\textbf{\code{Analysis.java}（Z3 合并求解与判定）}\\
+        折叠双版本返回结果 $\cdot$ 差异求解与多反例排除 $\cdot$ 范围覆盖校验};
+
+    % Row 5: Replay, Result, Regression
+    \node[repbox] (replay) at (-4.4, -7.55) {\textbf{\code{Replay.java}}\\常驻子 JVM 隔离回放\\核实候选反例};
+    \node[outbox] (res) at (0, -7.55) {\textbf{\code{Result.java}}\\封装状态、统计与反例\\交 \code{Main} 输出 JSON};
+    \node[outbox] (reg) at (4.4, -7.55) {\textbf{\code{Regression.java}}\\生成独立 JUnit 5\\回归测试源码};
+
+    % Arrows
+    \draw[arr] (main.east) -- node[above, font=\scriptsize]{构建配置} (cfg.west);
+    \draw[arr] (main.south) -- node[left, font=\scriptsize]{发起分析} (ana1.north);
+    \draw[arr] (cfg.south) -- node[right, font=\scriptsize]{签名与范围} (tgt.north);
+    \draw[arr] (ana1.east) -- node[above, font=\scriptsize]{加载方法} (tgt.west);
+
+    \draw[arr] (ana1.south) -- node[left, font=\scriptsize]{符号输入与约束} (ana1.south |- 0,-2.50);
+    \draw[arr] (tgt.south) -- node[right, font=\scriptsize]{方法与辅助字节码} (tgt.south |- 0,-2.50);
+
+    \draw[arr] (sym.south -| ops.north) -- (ops.north);
+    \draw[arr] (sym.south -| loop.north) -- (loop.north);
+    \draw[arr] (sym.south -| trace.north) -- (trace.north);
+    \draw[arr] (sym.south -| inc.north) -- (inc.north);
+
+    \draw[arr] (0, -4.82) -- node[right, font=\scriptsize]{返回摘要与轨迹} (ana2.north);
+
+    \draw[arr] (ana2.south -| replay.north) -- node[left, font=\scriptsize]{候选反例} (replay.north);
+    \draw[arr] (ana2.south) -- node[right, font=\scriptsize]{等价 / 未决} (res.north);
+    \draw[arr] (replay.east) -- node[above, font=\scriptsize]{核实结果} (res.west);
+    \draw[arr] (res.east) -- node[above, font=\scriptsize]{确认差异} (reg.west);
+\end{tikzpicture}
+\caption{\code{src/main/java/javadiff/} 核心模块调用与数据流转图}
+\label{fig:modules}
+\end{figure}
+
 % ============================================================
 \section{使用方式}
 % ============================================================
