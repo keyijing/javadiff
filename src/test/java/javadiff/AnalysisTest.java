@@ -44,15 +44,16 @@ class AnalysisTest {
         var single = compare(DEMO, a, b, 1, 100, 100, DIFFERENT);
         assertEquals(100, single.comparison().min());
         assertEquals(100, single.comparison().max());
-        assertArrayEquals(new int[]{100}, single.counterexample().input());
+        assertArrayEquals(new int[]{100}, single.counterexample().intInput());
     }
 
     @Test void t04_sharedArguments() {
         var w = compare(DEMO, RULES + "inRange", RULES + "exclusive", 2, 0, 200, DIFFERENT).counterexample();
-        assertTrue(w.input()[0] >= 0 && w.input()[0] <= 200);
-        assertEquals(w.input()[0], w.input()[1]);
-        assertEquals(1, w.oldValue());
-        assertEquals(0, w.newValue());
+        int[] in = w.intInput();
+        assertTrue(in[0] >= 0 && in[0] <= 200);
+        assertEquals(in[0], in[1]);
+        assertEquals(1, w.intOld());
+        assertEquals(0, w.intNew());
         compare(DEMO, RULES + "inRange", RULES + "renamed", 2, 0, 200, EQUIVALENT_IN_DOMAIN);
     }
 
@@ -71,9 +72,9 @@ class AnalysisTest {
         }
         var w = compare(DEMO, RULES + "negate", RULES + "saturate", 1, MIN_VALUE, MIN_VALUE, DIFFERENT)
                 .counterexample();
-        assertEquals(MIN_VALUE, w.input()[0]);
-        assertEquals(MIN_VALUE, w.oldValue());
-        assertEquals(MAX_VALUE, w.newValue());
+        assertEquals(MIN_VALUE, w.intInput()[0]);
+        assertEquals(MIN_VALUE, w.intOld());
+        assertEquals(MAX_VALUE, w.intNew());
     }
 
     @Test void t08_infeasibleAndShortCircuit() {
@@ -87,15 +88,26 @@ class AnalysisTest {
         compare(DEMO, RULES + "transfer", RULES + "byDifference", 2, MIN_VALUE, MAX_VALUE, EQUIVALENT_IN_DOMAIN);
         compare(FIXTURES, F + "increment", F + "add", 1, MIN_VALUE, MAX_VALUE, EQUIVALENT_IN_DOMAIN);
         compare(FIXTURES, F + "assignment", F + "identity", 1, MIN_VALUE, MAX_VALUE, EQUIVALENT_IN_DOMAIN);
+        compare(FIXTURES, F + "identity", F + "array", 1, MIN_VALUE, MAX_VALUE, EQUIVALENT_IN_DOMAIN);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"divide", "load", "store", "array", "floating"})
+    @ValueSource(strings = {"load", "store", "objectAlloc", "floating"})
     void t09_unsupported(String name) {
         var r = compare(FIXTURES, F + "identity", F + name, 1, MIN_VALUE, MAX_VALUE, UNKNOWN);
         assertTrue(r.reason().contains(name) && r.reason().contains("@"), r.reason());
         assertEquals(1, r.stats().oldPaths);
         assertEquals(0, r.stats().pairs);
+    }
+
+    @Test void t09_divByZeroUnknownAndPathLevelDegradation() {
+        // When safe inputs agree, potential div-by-zero prevents EQUIVALENT_IN_DOMAIN -> UNKNOWN.
+        var u = compare(FIXTURES, F + "guarded", F + "divide", 1, MIN_VALUE, MAX_VALUE, UNKNOWN);
+        assertTrue(u.reason().contains("division by zero"), u.reason());
+        // When another safe branch exhibits a real difference, path-level degradation still finds it.
+        var partial = compare(FIXTURES, F + "partialSafeDivA", F + "partialSafeDivB", 1, -10, 10, DIFFERENT);
+        assertTrue(partial.counterexample().intInput()[0] < 0);
+        assertTrue(partial.reason().contains("division by zero"), partial.reason());
     }
 
     @Test void loopBoundAndPartialCounterexample(@TempDir Path dir) throws Exception {
@@ -105,8 +117,8 @@ class AnalysisTest {
         assertEquals(1, stride.stats().loopSummaries);
         var partial = compare(FIXTURES, F + "identity", F + "countdown", 1, 1, 34, DIFFERENT);
         assertTrue(partial.reason().contains("back edge limit"));
-        assertTrue(partial.counterexample().input()[0] <= 33);
-        assertEquals(0, partial.counterexample().newValue());
+        assertTrue(partial.counterexample().intInput()[0] <= 33);
+        assertEquals(0, partial.counterexample().intNew());
         Main.save(dir, partial);
         var unknown = compare(FIXTURES, F + "zero", F + "countdown", 1, 1, 34, UNKNOWN);
         checkUnknown(dir, unknown, "back edge limit");
@@ -133,12 +145,12 @@ class AnalysisTest {
     }
 
     @Test void t10_replayFailures(@TempDir Path out) throws Exception {
-        var mismatch = new Analysis(SHIPPING_CHANGE, 10, Solver::check, (spec, in, ms) ->
-                new int[]{1, 8}).run();
+        var mismatch = new Analysis(SHIPPING_CHANGE, 10, Solver::check, (spec, sig, in, ms) ->
+                new Object[]{1, 8}).run();
         checkUnknown(out, mismatch, "mismatch");
         assertEquals(1, mismatch.stats().candidates);
         assertEquals(0, mismatch.stats().confirmed);
-        var timeout = new Analysis(SHIPPING_CHANGE, 10, Solver::check, (spec, in, ms) -> {
+        var timeout = new Analysis(SHIPPING_CHANGE, 10, Solver::check, (spec, sig, in, ms) -> {
             throw new IOException("JVM timeout");
         }).run();
         checkUnknown(out, timeout, "timeout");
@@ -150,6 +162,8 @@ class AnalysisTest {
         var realTimeout = new Analysis(slow).run();
         checkUnknown(out, realTimeout, "timeout");
         assertEquals(1, realTimeout.stats().candidates);
+        // Verify persistent worker recovers cleanly after forcible termination on timeout.
+        compare(DEMO, SHIPPING + "feeOld", SHIPPING + "feeNew", 1, 0, 200, DIFFERENT);
     }
 
     private static void checkUnknown(Path out, Result result, String reason) throws Exception {
@@ -166,7 +180,7 @@ class AnalysisTest {
     @ValueSource(strings = {"wrong", "wide", "instance", "hidden"})
     void t11_signature(String name) {
         var r = compare(FIXTURES, F + "identity", F + name, 1, 0, 10, ERROR);
-        assertTrue(r.reason().contains("public static int"));
+        assertTrue(r.reason().contains("public static"), r.reason());
     }
 
     @Test void classVisibilityAndNoDebugInformation(@TempDir Path dir) throws Exception {
@@ -178,7 +192,7 @@ class AnalysisTest {
         compile(dir, oldFile, dir.toString());
         compile(dir, newFile, dir.toString());
         var r = compare(dir, "A#f", "B#f", 1, MIN_VALUE, MAX_VALUE, DIFFERENT);
-        assertArrayEquals(new int[]{2048}, r.counterexample().input());
+        assertArrayEquals(new int[]{2048}, r.counterexample().intInput());
         assertTrue(r.counterexample().oldTrace().get(0).startsWith("A#f(I)I @"));
         assertTrue(r.counterexample().newTrace().get(0).startsWith("B#f(I)I @"));
         Main.save(dir, r);
@@ -187,9 +201,10 @@ class AnalysisTest {
 
     @Test void modelCompletion() {
         var w = compare(FIXTURES, F + "ignores", F + "constant", 3, -200, -100, DIFFERENT).counterexample();
-        assertEquals(3, w.input().length);
-        for (int n : w.input()) assertTrue(n >= -200 && n <= -100);
-        assertEquals(w.input()[0], w.oldValue());
+        int[] in = w.intInput();
+        assertEquals(3, in.length);
+        for (int n : in) assertTrue(n >= -200 && n <= -100);
+        assertEquals(in[0], w.intOld());
     }
 
     @Test void regressionClassNameAndInvalidRerun(@TempDir Path dir) throws Exception {
@@ -226,8 +241,8 @@ class AnalysisTest {
     @ParameterizedTest
     @MethodSource("javadiff.Experiment#cases")
     void dataset(Experiment.Case c) throws Throwable {
-        var spec = c.spec();
-        new Experiment(spec).truth(c);
-        compare(DEMO, spec.oldMethod(), spec.newMethod(), spec.arity(), spec.min(), spec.max(), c.expected());
+        new Experiment(c.spec(), c.sig()).truth(c);
+        var r = new Analysis(c.spec()).run();
+        assertEquals(c.expected(), r.status(), r.reason());
     }
 }

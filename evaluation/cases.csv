@@ -1,31 +1,41 @@
-id,oldMethod,newMethod,arity,min,max,expected,oracle
-01D,demo.Shipping#feeOld,demo.Shipping#feeNew,1,0,200,DIFFERENT,enumerate
-01E,demo.Shipping#feeOld,demo.Shipping#feeRewrite,1,0,200,EQUIVALENT_IN_DOMAIN,enumerate
-02D,demo.Rules#inRange,demo.Rules#exclusive,2,0,200,DIFFERENT,enumerate
-02E,demo.Rules#inRange,demo.Rules#renamed,2,0,200,EQUIVALENT_IN_DOMAIN,enumerate
-03D,demo.Rules#maximum,demo.Rules#wrongMax,3,-2147483648,2147483647,DIFFERENT,2 1 3
-03E,demo.Rules#maximum,demo.Rules#runningMax,3,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
-04D,demo.Rules#grows,demo.Rules#always,1,-2147483648,2147483647,DIFFERENT,2147483647
-04E,demo.Rules#grows,demo.Rules#hasRoom,1,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
-05D,demo.Rules#negate,demo.Rules#saturate,1,-2147483648,2147483647,DIFFERENT,-2147483648
-05E,demo.Rules#negate,demo.Rules#subtract,1,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
-06D,demo.Rules#clamp,demo.Rules#wider,1,-32,32,DIFFERENT,enumerate
-06E,demo.Rules#clamp,demo.Rules#clipped,1,-32,32,EQUIVALENT_IN_DOMAIN,enumerate
-07D,demo.Rules#outside,demo.Rules#earlier,1,-20,20,DIFFERENT,enumerate
-07E,demo.Rules#outside,demo.Rules#inside,1,-20,20,EQUIVALENT_IN_DOMAIN,enumerate
-08D,demo.Rules#stock,demo.Rules#shortage,2,0,60,DIFFERENT,enumerate
-08E,demo.Rules#stock,demo.Rules#balance,2,0,60,EQUIVALENT_IN_DOMAIN,enumerate
-09D,demo.Rules#credit,demo.Rules#movedTerm,3,-2147483648,2147483647,DIFFERENT,2147483647 1 10
-09E,demo.Rules#credit,demo.Rules#capped,3,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
-10D,demo.Rules#transfer,demo.Rules#positiveOnly,2,-2147483648,2147483647,DIFFERENT,-1 -1
-10E,demo.Rules#transfer,demo.Rules#byDifference,2,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
-11D,demo.LibraryCases#validSlice,demo.LibraryCases#addFirst,3,-2147483648,2147483647,DIFFERENT,2147483647 1 2147483647
-11E,demo.LibraryCases#validSlice,demo.LibraryCases#checkEnd,3,-2147483648,2147483647,EQUIVALENT_IN_DOMAIN,proof
-12D,demo.LibraryCases#capacity,demo.LibraryCases#growOnEqual,2,0,1024,DIFFERENT,enumerate
-12E,demo.LibraryCases#capacity,demo.LibraryCases#growIfNeeded,2,0,1024,EQUIVALENT_IN_DOMAIN,enumerate
-13D,demo.LibraryCases#retryDelay,demo.LibraryCases#extraRetry,1,-2,10,DIFFERENT,enumerate
-13E,demo.LibraryCases#retryDelay,demo.LibraryCases#stopAtCap,1,-2,10,EQUIVALENT_IN_DOMAIN,enumerate
-14D,demo.Rules#parkingFee,demo.Rules#higherRate,2,0,1000000,DIFFERENT,1 0
-14E,demo.Rules#parkingFee,demo.Rules#directFee,2,0,1000000,EQUIVALENT_IN_DOMAIN,proof
-15D,demo.Rules#activeFlags,demo.Rules#skipTopBit,1,0,65535,DIFFERENT,enumerate
-15E,demo.Rules#activeFlags,demo.Rules#countBits,1,0,65535,EQUIVALENT_IN_DOMAIN,enumerate
+id,oldMethod,newMethod,sig,min,max,maxArrayLen,expected,oracle
+01D,demo.Shipping#feeOld,demo.Shipping#feeNew,(I)I,0,200,0,DIFFERENT,enumerate
+01E,demo.Shipping#feeOld,demo.Shipping#feeRewrite,(I)I,0,200,0,EQUIVALENT_IN_DOMAIN,enumerate
+02D,demo.Rules#inRange,demo.Rules#exclusive,(II)I,0,200,0,DIFFERENT,enumerate
+02E,demo.Rules#inRange,demo.Rules#renamed,(II)I,0,200,0,EQUIVALENT_IN_DOMAIN,enumerate
+03D,demo.Rules#maximum,demo.Rules#wrongMax,(III)I,-2147483648,2147483647,0,DIFFERENT,2|1|3
+03E,demo.Rules#maximum,demo.Rules#runningMax,(III)I,-2147483648,2147483647,0,EQUIVALENT_IN_DOMAIN,proof
+04D,demo.Rules#grows,demo.Rules#always,(I)I,-2147483648,2147483647,0,DIFFERENT,2147483647
+04E,demo.Rules#grows,demo.Rules#hasRoom,(I)I,-2147483648,2147483647,0,EQUIVALENT_IN_DOMAIN,proof
+05D,demo.Rules#negate,demo.Rules#saturate,(I)I,-2147483648,2147483647,0,DIFFERENT,-2147483648
+05E,demo.Rules#negate,demo.Rules#subtract,(I)I,-2147483648,2147483647,0,EQUIVALENT_IN_DOMAIN,proof
+06D,demo.Rules#clamp,demo.Rules#wider,(I)I,-32,32,0,DIFFERENT,enumerate
+06E,demo.Rules#clamp,demo.Rules#clipped,(I)I,-32,32,0,EQUIVALENT_IN_DOMAIN,enumerate
+07D,demo.Rules#outside,demo.Rules#earlier,(I)I,-20,20,0,DIFFERENT,enumerate
+07E,demo.Rules#outside,demo.Rules#inside,(I)I,-20,20,0,EQUIVALENT_IN_DOMAIN,enumerate
+08D,demo.Rules#stock,demo.Rules#shortage,(II)I,0,60,0,DIFFERENT,enumerate
+08E,demo.Rules#stock,demo.Rules#balance,(II)I,0,60,0,EQUIVALENT_IN_DOMAIN,enumerate
+09D,demo.Rules#credit,demo.Rules#movedTerm,(III)I,-2147483648,2147483647,0,DIFFERENT,2147483647|1|10
+09E,demo.Rules#credit,demo.Rules#capped,(III)I,-2147483648,2147483647,0,EQUIVALENT_IN_DOMAIN,proof
+10D,demo.Rules#transfer,demo.Rules#positiveOnly,(II)I,-2147483648,2147483647,0,DIFFERENT,-1|-1
+10E,demo.Rules#transfer,demo.Rules#byDifference,(II)I,-2147483648,2147483647,0,EQUIVALENT_IN_DOMAIN,proof
+11D,demo.LibraryCases#validSlice,demo.LibraryCases#addFirst,(III)I,-2147483648,2147483647,0,DIFFERENT,2147483647|1|2147483647
+11E,demo.LibraryCases#validSlice,demo.LibraryCases#checkEnd,(III)I,-2147483648,2147483647,0,EQUIVALENT_IN_DOMAIN,proof
+12D,demo.LibraryCases#capacity,demo.LibraryCases#growOnEqual,(II)I,0,1024,0,DIFFERENT,enumerate
+12E,demo.LibraryCases#capacity,demo.LibraryCases#growIfNeeded,(II)I,0,1024,0,EQUIVALENT_IN_DOMAIN,enumerate
+13D,demo.LibraryCases#retryDelay,demo.LibraryCases#extraRetry,(I)I,-2,10,0,DIFFERENT,enumerate
+13E,demo.LibraryCases#retryDelay,demo.LibraryCases#stopAtCap,(I)I,-2,10,0,EQUIVALENT_IN_DOMAIN,enumerate
+14D,demo.Rules#parkingFee,demo.Rules#higherRate,(II)I,0,1000000,0,DIFFERENT,1|0
+14E,demo.Rules#parkingFee,demo.Rules#directFee,(II)I,0,1000000,0,EQUIVALENT_IN_DOMAIN,proof
+15D,demo.Rules#activeFlags,demo.Rules#skipTopBit,(I)I,0,65535,0,DIFFERENT,enumerate
+15E,demo.Rules#activeFlags,demo.Rules#countBits,(I)I,0,65535,0,EQUIVALENT_IN_DOMAIN,enumerate
+16D,demo.ExtendedCases#safeAddLong,demo.ExtendedCases#rawAddLong,(JJ)J,-9223372036854775808,9223372036854775807,0,DIFFERENT,9223372036854775807|1
+16E,demo.ExtendedCases#safeAddLong,demo.ExtendedCases#xorAddLong,(JJ)J,-9223372036854775808,9223372036854775807,0,EQUIVALENT_IN_DOMAIN,proof
+17D,demo.ExtendedCases#validAsciiHeader,demo.ExtendedCases#looseAsciiHeader,(BCZ)Z,-128,65535,0,DIFFERENT,0|128|true
+17E,demo.ExtendedCases#validAsciiHeader,demo.ExtendedCases#rewriteAsciiHeader,(BCZ)Z,-128,65535,0,EQUIVALENT_IN_DOMAIN,proof
+18D,demo.ExtendedCases#firstIndexOf,demo.ExtendedCases#skipLastIndexOf,([II)I,-2147483648,2147483647,6,DIFFERENT,[5]|5
+18E,demo.ExtendedCases#firstIndexOf,demo.ExtendedCases#whileIndexOf,([II)I,-2147483648,2147483647,6,EQUIVALENT_IN_DOMAIN,proof
+19D,demo.ExtendedCases#reverseCopy,demo.ExtendedCases#brokenReverse,([I)[I,-2147483648,2147483647,5,DIFFERENT,[1; 2]
+19E,demo.ExtendedCases#reverseCopy,demo.ExtendedCases#directReverse,([I)[I,-2147483648,2147483647,5,EQUIVALENT_IN_DOMAIN,proof
+20D,demo.ExtendedCases#linearAccum,demo.ExtendedCases#offByOneAccum,(III)I,0,1000000,0,DIFFERENT,1|5|0
+20E,demo.ExtendedCases#linearAccum,demo.ExtendedCases#closedAccum,(III)I,0,1000000,0,EQUIVALENT_IN_DOMAIN,proof

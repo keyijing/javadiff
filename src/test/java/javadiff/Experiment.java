@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.reflect.Array;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -16,17 +17,22 @@ import static javadiff.Result.Status.*;
 import static javadiff.TestSupport.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Run with gradlew experiment. The reference checks call compiled Java directly. */
+/** Run with ./gradlew experiment. Evaluates JavaDiff against uniform and boundary-biased random baselines. */
 public final class Experiment {
     private static final int BUDGET_MS = 2000;
     private static final long SEED = 20261213L;
     private static final Path OUTPUT = Path.of("build/experiment");
 
-    record Case(String id, Spec spec, Result.Status expected, String oracle) {
+    record Case(String id, Spec spec, ValueType.Signature sig, Result.Status expected, String oracle) {
         static Case parse(String line) {
-            String[] c = line.split(",");
-            return new Case(c[0], new Spec(DEMO, c[1], c[2], Integer.parseInt(c[3]), Integer.parseInt(c[4]),
-                    Integer.parseInt(c[5]), BUDGET_MS), Result.Status.valueOf(c[6]), c[7]);
+            String[] c = line.split(",", -1);
+            ValueType.Signature sig = ValueType.parseDescriptor(c[3], false);
+            long lo = Long.parseLong(c[4]);
+            long hi = Long.parseLong(c[5]);
+            int maxArr = Integer.parseInt(c[6]);
+            var spec = new Spec(DEMO.toString(), DEMO.toString(), c[1], c[2], c[3], -1,
+                    lo, hi, null, BUDGET_MS, Spec.DEFAULT_UNROLL, maxArr, Spec.DEFAULT_WITNESSES, true, true);
+            return new Case(c[0], spec, sig, Result.Status.valueOf(c[7]), c[8]);
         }
     }
 
@@ -37,24 +43,39 @@ public final class Experiment {
     }
 
     private final Spec spec;
+    private final ValueType.Signature sig;
+    private final List<Domain> doms;
     private final MethodHandle oldMethod, newMethod;
 
-    Experiment(Spec spec) throws ReflectiveOperationException {
+    Experiment(Spec spec, ValueType.Signature sig) throws ReflectiveOperationException {
         this.spec = spec;
+        this.sig = sig;
+        this.doms = Domain.resolve(sig, spec.min(), spec.max(), spec.domains());
         oldMethod = method(spec.oldMethod());
         newMethod = method(spec.newMethod());
     }
 
     private MethodHandle method(String selector) throws ReflectiveOperationException {
         String[] p = selector.split("#");
-        Class<?>[] params = new Class<?>[spec.arity()];
-        Arrays.fill(params, int.class);
-        return MethodHandles.publicLookup().findStatic(Class.forName(p[0]), p[1], MethodType.methodType(int.class, params))
-                .asSpreader(int[].class, params.length);
+        Class<?>[] params = sig.params().stream().map(t -> t.javaClass).toArray(Class<?>[]::new);
+        return MethodHandles.publicLookup()
+                .findStatic(Class.forName(p[0]), p[1], MethodType.methodType(sig.ret().javaClass, params))
+                .asSpreader(Object[].class, params.length);
     }
 
-    private boolean differs(int[] x) throws Throwable {
-        return (int) oldMethod.invokeExact(x) != (int) newMethod.invokeExact(x);
+    private boolean differs(Object[] args) throws Throwable {
+        Object[] a1 = cloneArgs(args);
+        Object[] a2 = cloneArgs(args);
+        Object v1 = oldMethod.invoke(a1);
+        Object v2 = newMethod.invoke(a2);
+        return !sig.ret().valuesEqual(v1, v2);
+    }
+
+    private Object[] cloneArgs(Object[] args) {
+        List<ValueType> types = sig.params();
+        var copy = new Object[args.length];
+        for (int i = 0; i < args.length; i++) copy[i] = types.get(i).cloneValue(args[i]);
+        return copy;
     }
 
     String truth(Case c) throws Throwable {
@@ -63,68 +84,121 @@ public final class Experiment {
             return "proof";
         }
         if (!c.oracle.equals("enumerate")) {
-            int[] x = Arrays.stream(c.oracle.split(" ")).mapToInt(Integer::parseInt).toArray();
-            assertEquals(spec.arity(), x.length);
-            for (int n : x) assertTrue(n >= spec.min() && n <= spec.max());
-            assertTrue(differs(x));
+            String[] parts = c.oracle.split("\\|");
+            List<ValueType> types = sig.params();
+            assertEquals(types.size(), parts.length);
+            var args = new Object[types.size()];
+            for (int i = 0; i < types.size(); i++) {
+                args[i] = types.get(i).parseValue(parts[i].replace(';', ','));
+            }
+            assertTrue(differs(args), "oracle witness must differ for " + c.id);
             assertEquals(DIFFERENT, c.expected);
-            return "witness " + c.oracle;
+            return "witness " + c.oracle.replace('|', ' ');
         }
-        int[] x = new int[spec.arity()];
-        int width = Math.toIntExact((long) spec.max() - spec.min() + 1);
+        // Exhaustive enumeration for small all-int domains.
+        int arity = sig.params().size();
+        var args = new Object[arity];
+        int width = Math.toIntExact(spec.max() - spec.min() + 1);
         int size = 1;
-        for (int i = 0; i < x.length; i++) size = Math.multiplyExact(size, width);
+        for (int i = 0; i < arity; i++) size = Math.multiplyExact(size, width);
         int differences = 0;
         for (int i = 0; i < size; i++) {
             int n = i;
-            for (int j = 0; j < x.length; j++, n /= width) x[j] = spec.min() + n % width;
-            if (differs(x)) differences++;
+            for (int j = 0; j < arity; j++, n /= width) args[j] = (int) (spec.min() + n % width);
+            if (differs(args)) differences++;
         }
         assertEquals(c.expected == DIFFERENT, differences != 0);
         return differences + " of " + size;
     }
 
-    private RandomRun random() throws Throwable {
+    private RandomRun random(boolean boundaryBiased) throws Throwable {
         var rng = new SplittableRandom(SEED);
-        int[] x = new int[spec.arity()];
+        List<ValueType> types = sig.params();
+        var args = new Object[types.size()];
         long samples = 0;
         long start = System.nanoTime();
-        while (System.nanoTime() - start < TimeUnit.MILLISECONDS.toNanos(BUDGET_MS)) {
-            for (int i = 0; i < x.length; i++) {
-                x[i] = (int) rng.nextLong(spec.min(), (long) spec.max() + 1);
+        long budgetNanos = TimeUnit.MILLISECONDS.toNanos(BUDGET_MS);
+        while (System.nanoTime() - start < budgetNanos) {
+            for (int i = 0; i < types.size(); i++) {
+                args[i] = sampleValue(rng, types.get(i), doms.get(i), boundaryBiased);
             }
             samples++;
-            if (differs(x)) {
-                return new RandomRun("FOUND", samples, elapsed(start), input(x));
+            if (differs(args)) {
+                return new RandomRun("FOUND", samples, elapsed(start), formatArgs(types, args));
             }
         }
         return new RandomRun("NOT_FOUND", samples, elapsed(start), "");
+    }
+
+    private Object sampleValue(SplittableRandom rng, ValueType t, Domain d, boolean biased) {
+        if (!t.isArray()) {
+            return t.fromBits(sampleScalar(rng, d, biased));
+        }
+        int maxLen = spec.maxArrayLen();
+        int len = biased && rng.nextInt(5) == 0
+                ? (rng.nextBoolean() ? 0 : maxLen)
+                : rng.nextInt(maxLen + 1);
+        Object arr = Array.newInstance(t.element.javaClass, len);
+        for (int k = 0; k < len; k++) {
+            Array.set(arr, k, t.element.fromBits(sampleScalar(rng, d, biased)));
+        }
+        return arr;
+    }
+
+    private static long sampleScalar(SplittableRandom rng, Domain d, boolean biased) {
+        if (biased && rng.nextInt(5) == 0) {
+            long[] candidates = {d.min(), d.max(), 0L, 1L, -1L,
+                    d.min() < Long.MAX_VALUE ? d.min() + 1 : d.min(),
+                    d.max() > Long.MIN_VALUE ? d.max() - 1 : d.max()};
+            long pick = candidates[rng.nextInt(candidates.length)];
+            if (d.contains(pick)) return pick;
+        }
+        if (d.min() == Long.MIN_VALUE && d.max() == Long.MAX_VALUE) return rng.nextLong();
+        if (d.min() == d.max()) return d.min();
+        if (d.max() == Long.MAX_VALUE) {
+            long span = d.max() - d.min();
+            return span < 0 ? rng.nextLong() : d.min() + rng.nextLong(span);
+        }
+        return rng.nextLong(d.min(), d.max() + 1);
     }
 
     private static long elapsed(long start) {
         return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
     }
 
-    private static String input(int[] values) {
-        return Arrays.stream(values).mapToObj(Integer::toString).collect(Collectors.joining(" "));
+    private static String formatArgs(List<ValueType> types, Object[] values) {
+        var sb = new StringBuilder();
+        for (int i = 0; i < types.size(); i++) {
+            if (i > 0) sb.append("; ");
+            sb.append(types.get(i).format(values[i]));
+        }
+        return sb.toString().replace(',', ' ');
     }
 
     private static String csv(Object... values) {
-        return Arrays.stream(values).map(String::valueOf).collect(Collectors.joining(","));
+        return Arrays.stream(values).map(v -> String.valueOf(v).replaceAll("[,\\r\\n]", " "))
+                .collect(Collectors.joining(","));
     }
 
     public static void main(String[] args) throws Throwable {
         Files.createDirectories(OUTPUT);
+        List<Case> all = cases();
+        // Warm up Z3 native library, JIT compiler, and the persistent child replay worker before timing.
+        new Analysis(all.get(0).spec).run();
+        new Analysis(all.get(1).spec).run();
+
         Path csv = OUTPUT.resolve("results.csv");
         int failures = 0;
         try (var writer = Files.newBufferedWriter(csv)) {
-            writer.write("id,expected,truth,status,ms,oldPaths,newPaths,pairs,diffQueries,solverCalls,merges,loopSummaries,calls,candidates,confirmed,"
-                    + "input,oldValue,newValue,replayed,regression,random,samples,randomMs,randomInput,seed,budgetMs,issue\n");
-            for (Case c : cases()) {
-                var runner = new Experiment(c.spec);
+            writer.write("id,sig,expected,truth,status,ms,oldPaths,newPaths,pairs,diffQueries,solverCalls,skippedSolverCalls,"
+                    + "merges,loopSummaries,calls,candidates,confirmed,input,oldValue,newValue,replayed,regression,"
+                    + "uniformRandom,uniformSamples,uniformMs,biasedRandom,biasedSamples,biasedMs,seed,budgetMs,issue\n");
+            for (Case c : all) {
+                var runner = new Experiment(c.spec, c.sig);
                 String truth = runner.truth(c);
                 Result r = new Analysis(c.spec).run();
-                RandomRun random = runner.random();
+                RandomRun uniform = runner.random(false);
+                RandomRun biased = runner.random(true);
                 Path out = OUTPUT.resolve(c.id);
                 Main.save(out, r);
                 var s = r.stats();
@@ -135,8 +209,15 @@ public final class Experiment {
                     replayed = "FAIL";
                     regression = "NOT_RUN";
                     try {
-                        assertArrayEquals(new int[]{w.oldValue(), w.newValue()},
-                                Replay.run(c.spec, w.input(), BUDGET_MS));
+                        List<ValueType> pTypes = c.sig.params();
+                        var concrete = new Object[pTypes.size()];
+                        for (int i = 0; i < pTypes.size(); i++) {
+                            concrete[i] = pTypes.get(i).parseValue(w.input().get(i));
+                        }
+                        Object[] actual = Replay.run(r.comparison(), c.sig, concrete, BUDGET_MS);
+                        ValueType ret = c.sig.ret();
+                        assertTrue(ret.valuesEqual(ret.parseValue(w.oldValue()), actual[0]));
+                        assertTrue(ret.valuesEqual(ret.parseValue(w.newValue()), actual[1]));
                         replayed = "PASS";
                         regression = "FAIL";
                         verifyGenerated(out, r);
@@ -145,16 +226,21 @@ public final class Experiment {
                         issue = failure.toString();
                     }
                 }
-                if (r.status() != c.expected || (random.result.equals("FOUND") && c.expected != DIFFERENT)) {
+                if (r.status() != c.expected
+                        || (uniform.result.equals("FOUND") && c.expected != DIFFERENT)
+                        || (biased.result.equals("FOUND") && c.expected != DIFFERENT)) {
                     issue += " unexpected result";
                 }
                 if (!issue.isEmpty()) failures++;
-                String row = csv(c.id, c.expected, truth, r.status(), s.elapsedMs, s.oldPaths, s.newPaths, s.pairs,
-                        s.diffQueries, s.solverCalls, s.merges, s.loopSummaries, s.calls,
-                        s.candidates, s.confirmed, w == null ? "" : input(w.input()),
-                        w == null ? "" : w.oldValue(), w == null ? "" : w.newValue(), replayed, regression,
-                        random.result, random.samples, random.ms, random.input, SEED, BUDGET_MS,
-                        issue.replaceAll("[,\\r\\n]", " "));
+                String inputStr = w == null ? "" : String.join("; ", w.input());
+                String row = csv(c.id, c.sig.descriptor(), c.expected, truth, r.status(), s.elapsedMs,
+                        s.oldPaths, s.newPaths, s.pairs, s.diffQueries, s.solverCalls, s.skippedSolverCalls,
+                        s.merges, s.loopSummaries, s.calls, s.candidates, s.confirmed,
+                        inputStr, w == null ? "" : w.oldValue(), w == null ? "" : w.newValue(),
+                        replayed, regression,
+                        uniform.result, uniform.samples, uniform.ms,
+                        biased.result, biased.samples, biased.ms,
+                        SEED, BUDGET_MS, issue);
                 writer.write(row + "\n");
                 writer.flush();
                 System.out.println(row);

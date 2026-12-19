@@ -17,9 +17,9 @@ class CliTest {
         Result result = cli(out, DIFFERENT, SHIPPING + "feeOld", SHIPPING + "feeNew",
                 "--min", "0", "--max", "200", "--timeout-ms", "10000");
         var w = result.counterexample();
-        assertArrayEquals(new int[]{100}, w.input());
-        assertEquals(0, w.oldValue());
-        assertEquals(8, w.newValue());
+        assertArrayEquals(new int[]{100}, w.intInput());
+        assertEquals(0, w.intOld());
+        assertEquals(8, w.intNew());
         assertTrue(w.oldTrace().get(0).contains("line 5"));
         assertTrue(w.newTrace().get(0).endsWith("jump"));
         assertTrue(w.oldTrace().get(0).endsWith("fall-through"));
@@ -42,18 +42,18 @@ class CliTest {
 
     @Test void t06_integerOverflow() throws Exception {
         Result r = cli(out, DIFFERENT, RULES + "grows", RULES + "always");
-        assertArrayEquals(new int[]{Integer.MAX_VALUE}, r.counterexample().input());
-        assertEquals(0, r.counterexample().oldValue());
-        assertEquals(1, r.counterexample().newValue());
+        assertArrayEquals(new int[]{Integer.MAX_VALUE}, r.counterexample().intInput());
+        assertEquals(0, r.counterexample().intOld());
+        assertEquals(1, r.counterexample().intNew());
     }
 
     @Test void t11_invalidArguments() throws Exception {
         assertTrue(cli(out, ERROR, SHIPPING + "missing", SHIPPING + "feeNew").reason().contains("not found"));
-        error("public static int", "feeOld", "feeNew", "2", "0", "100", "10000");
+        error("public static", "feeOld", "feeNew", "2", "0", "100", "10000");
         error("--min", "feeOld", "feeNew", "1", "100", "99", "10000");
         error("--timeout-ms", "feeOld", "feeNew", "1", "0", "200", "0");
         error("--timeout-ms", "feeOld", "feeNew", "1", "0", "200", "-5");
-        error("--arity", "feeOld", "feeNew", "4", "0", "1", "10");
+        error("--arity", "feeOld", "feeNew", "17", "0", "1", "10");
         error("--max", "feeOld", "feeNew", "1", "0", "2147483648", "10");
         error("different methods", "feeOld", "feeOld", "1", "0", "1", "10");
         assertEquals(2, Main.run("--classes", out.resolve("absent").toString(), "--arity", "1",

@@ -21,6 +21,7 @@ final class TestSupport {
     static final Path JUNIT = DEMO.resolve("junit.jar");
     static final String SHIPPING = "demo.Shipping#";
     static final String RULES = "demo.Rules#";
+    static final String EXTENDED = "demo.ExtendedCases#";
 
     record ProcessResult(int exit, String output) {}
 
@@ -30,7 +31,6 @@ final class TestSupport {
             var child = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
             try {
                 assertTrue(child.waitFor(45, TimeUnit.SECONDS), () -> "process timeout: " + command);
-                // Windows can encode redirected console paths in the native code page.
                 var encoding = Charset.forName(System.getProperty("native.encoding", "UTF-8"));
                 return new ProcessResult(child.exitValue(), new String(Files.readAllBytes(log), encoding));
             } finally {
@@ -74,15 +74,18 @@ final class TestSupport {
     static void verifyGenerated(Path out, Result result) throws Exception {
         Path dir = out.resolve("isolated");
         Spec spec = result.comparison();
-        String[] target = spec.newMethod().split("#");
-        String[] base = spec.oldMethod().split("#");
+        String oldSel = stripSig(spec.oldMethod());
+        String newSel = stripSig(spec.newMethod());
+        String[] target = newSel.split("#");
+        String[] base = oldSel.split("#");
         assertEquals(base[0], target[0]);
         String classFile = target[0].replace('.', '/') + ".class";
         Path isolatedClass = dir.resolve(classFile);
         Files.createDirectories(isolatedClass.getParent());
         byte[] changedClass = Files.readAllBytes(Path.of(spec.newClasses()).resolve(classFile));
         byte[] baseClass = Files.readAllBytes(Path.of(spec.oldClasses()).resolve(classFile));
-        installMethod(changedClass, target[1], target[1], isolatedClass);
+        String desc = spec.signature();
+        installMethod(changedClass, target[1], target[1], desc, isolatedClass);
         compile(dir, out.resolve(result.testFile()), dir + File.pathSeparator + JUNIT);
         String testClass = target[0].substring(0, target[0].lastIndexOf('.') + 1)
                 + result.testFile().replace(".java", "");
@@ -90,21 +93,34 @@ final class TestSupport {
                 "-jar", JUNIT.toString(), "execute", "--class-path", dir.toString(), "--select-class", testClass,
                 "--details=summary", "--disable-banner", "--disable-ansi-colors");
         ProcessResult changed = process(command);
-        var w = result.counterexample();
+        ValueType.Signature sig = ValueType.parseDescriptor(desc, false);
+        int expectedTests = result.counterexamples() != null ? result.counterexamples().size() : 1;
         assertEquals(1, changed.exit, changed.output);
-        assertTrue(changed.output.contains("expected: <" + w.oldValue() + "> but was: <" + w.newValue() + ">"),
-                changed.output);
-        installMethod(baseClass, base[1], target[1], isolatedClass);
+        if (!sig.ret().isArray() && expectedTests == 1) {
+            var w = result.counterexample();
+            assertTrue(changed.output.contains("expected: <" + w.oldValue() + "> but was: <" + w.newValue() + ">"),
+                    changed.output);
+        } else {
+            assertTrue(changed.output.contains(expectedTests + " tests failed"), changed.output);
+        }
+        installMethod(baseClass, base[1], target[1], desc, isolatedClass);
         ProcessResult restored = process(command);
         assertEquals(0, restored.exit, restored.output);
-        assertTrue(restored.output.contains("1 tests successful"), restored.output);
+        assertTrue(restored.output.contains(expectedTests + " tests successful"), restored.output);
     }
 
-    private static void installMethod(byte[] bytes, String from, String to, Path file) throws Exception {
+    private static String stripSig(String sel) {
+        int p = sel.indexOf('(');
+        return p < 0 ? sel : sel.substring(0, p);
+    }
+
+    private static void installMethod(byte[] bytes, String from, String to, String desc, Path file) throws Exception {
         var node = new ClassNode();
         new ClassReader(bytes).accept(node, 0);
-        node.methods.removeIf(m -> !m.name.equals(from) && (m.access & org.objectweb.asm.Opcodes.ACC_PRIVATE) == 0);
-        node.methods.stream().filter(m -> m.name.equals(from)).findFirst().orElseThrow().name = to;
+        node.methods.removeIf(m -> !(m.name.equals(from) && m.desc.equals(desc))
+                && (m.access & org.objectweb.asm.Opcodes.ACC_PRIVATE) == 0);
+        node.methods.stream().filter(m -> m.name.equals(from) && m.desc.equals(desc))
+                .findFirst().orElseThrow().name = to;
         var writer = new ClassWriter(0);
         node.accept(writer);
         Files.write(file, writer.toByteArray());
