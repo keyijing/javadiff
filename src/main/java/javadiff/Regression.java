@@ -1,6 +1,5 @@
 package javadiff;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -16,22 +15,45 @@ final class Regression {
     }
 
     static String source(Result result) {
-        var witness = result.counterexample();
-        String selector = result.comparison().newMethod();
-        int dot = selector.lastIndexOf('.');
-        String pkg = dot < 0 ? "" : "package " + selector.substring(0, dot) + ";\n\n";
-        String args = Arrays.stream(witness.input()).mapToObj(Integer::toString)
-                .collect(Collectors.joining(", "));
-        return HEADER + "\n" + pkg + """
-                import static org.junit.jupiter.api.Assertions.assertEquals;
+        Spec spec = result.comparison();
+        ValueType.Signature sig = ValueType.parseDescriptor(spec.signature(), false);
+        List<Result.Witness> witnesses = result.counterexamples() != null && !result.counterexamples().isEmpty()
+                ? result.counterexamples() : List.of(result.counterexample());
+        String selector = spec.newMethod();
+        int hash = selector.indexOf('#');
+        String className = selector.substring(0, hash);
+        int dot = className.lastIndexOf('.');
+        String pkg = dot < 0 ? "" : "package " + className.substring(0, dot) + ";\n\n";
+        ValueType ret = sig.ret();
+        String assertFn = ret.isArray() ? "assertArrayEquals" : "assertEquals";
 
-                public class %s {
-                    @org.junit.jupiter.api.Test
-                    void preservesOldReturnValue() {
-                        assertEquals(%s, %s(%s));
-                    }
-                }
-                """.formatted(result.testFile().replace(".java", ""),
-                        witness.oldValue(), witness.newCall(), args);
+        var body = new StringBuilder();
+        for (int i = 0; i < witnesses.size(); i++) {
+            var w = witnesses.get(i);
+            String testName = witnesses.size() == 1 ? "preservesOldReturnValue" : "preservesOldReturnValue" + (i + 1);
+            String expected = ret.javaLiteral(ret.parseValue(w.oldValue()));
+            String args = formatArgs(sig.params(), w.input());
+            if (i > 0) body.append("\n");
+            body.append("    @org.junit.jupiter.api.Test\n")
+                    .append("    void ").append(testName).append("() {\n")
+                    .append("        ").append(assertFn).append("(").append(expected)
+                    .append(", ").append(w.newCall()).append("(").append(args).append("));\n")
+                    .append("    }\n");
+        }
+
+        return HEADER + "\n" + pkg
+                + "import static org.junit.jupiter.api.Assertions." + assertFn + ";\n\n"
+                + "public class " + result.testFile().replace(".java", "") + " {\n"
+                + body
+                + "}\n";
+    }
+
+    private static String formatArgs(List<ValueType> types, List<String> formatted) {
+        var parts = new String[types.size()];
+        for (int i = 0; i < types.size(); i++) {
+            ValueType t = types.get(i);
+            parts[i] = t.javaLiteral(t.parseValue(formatted.get(i)));
+        }
+        return String.join(", ", parts);
     }
 }

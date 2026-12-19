@@ -27,7 +27,7 @@ sealed interface Trace {
                 Step step = (Step) node;
                 String label = step.site;
                 if (step.iterations != null) {
-                    long n = ((BitVecNum) model.eval(step.iterations, true)).getLong();
+                    long n = ((BitVecNum) model.eval(step.iterations, true)).getBigInteger().longValue();
                     label += n == 0 ? " jump" : " fall-through x " + n + " -> jump";
                 }
                 lines.add(label);

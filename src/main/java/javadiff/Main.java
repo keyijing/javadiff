@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -14,15 +15,20 @@ import static javadiff.Result.Status.*;
 
 public final class Main {
     private static final String HELP = """
-            Usage: javadiff --old "pkg.Class#method" --new "pkg.Class#method" --arity N
-                            (--classes DIR | --old-classes DIR --new-classes DIR)
-                            [--min INT] [--max INT] [--timeout-ms MS] [--max-unroll N] [--out DIR]
-            Compare public static int methods with 1-3 int arguments in trusted class directories.
-            Defaults: full signed int range, 10000 ms, 32 back edges, build/diff. Candidates run in a JVM.
+            Usage: javadiff --old "pkg.Class#method[(types)]" --new "pkg.Class#method[(types)]"
+                            (--classes PATH | --old-classes PATH --new-classes PATH)
+                            [--sig SIG | --arity N] [--min INT64 --max INT64 | --domains R1,R2,...]
+                            [--max-array-len N] [--max-witnesses N] [--timeout-ms MS] [--max-unroll N] [--out DIR]
+            Compare public static methods over int/long/boolean/byte/short/char and 1D primitive arrays.
+            Classpath entries may be directories or .jar files separated by the OS path separator.
+            Defaults: auto-resolve unique signature, full type range, 10000 ms, 32 back edges,
+                      array len <= 8, 1 witness, build/diff. Candidates run in an isolated child JVM.
             Exit: 0 EQUIVALENT_IN_DOMAIN, 1 DIFFERENT, 2 ERROR, 3 UNKNOWN. --help shows this message.
             """;
-    private static final Set<String> OPTIONS = Set.of("--classes", "--old-classes", "--new-classes",
-            "--old", "--new", "--arity", "--min", "--max", "--timeout-ms", "--max-unroll", "--out");
+    private static final Set<String> OPTIONS = Set.of(
+            "--classes", "--old-classes", "--new-classes", "--old", "--new",
+            "--arity", "--sig", "--min", "--max", "--domains",
+            "--timeout-ms", "--max-unroll", "--max-array-len", "--max-witnesses", "--out");
 
     public static void main(String[] args) {
         System.exit(run(args));
@@ -44,7 +50,7 @@ public final class Main {
                     if (!OPTIONS.contains(key)) throw new IllegalArgumentException("unknown option " + key);
                     if (options.put(key, value(args, i)) != null) throw new IllegalArgumentException("duplicate " + key);
                 }
-                for (String key : new String[]{"--old", "--new", "--arity"}) {
+                for (String key : new String[]{"--old", "--new"}) {
                     if (!options.containsKey(key)) throw new IllegalArgumentException("missing " + key);
                 }
                 String shared = options.get("--classes");
@@ -54,13 +60,22 @@ public final class Main {
                         || options.containsKey("--new-classes"))) {
                     throw new IllegalArgumentException("use either --classes or both --old-classes and --new-classes");
                 }
+                boolean hasMin = options.containsKey("--min");
+                boolean hasMax = options.containsKey("--max");
+                long min = hasMin ? Domain.parseLong(options.get("--min"), "--min") : 0L;
+                long max = hasMax ? Domain.parseLong(options.get("--max"), "--max") : 0L;
                 var spec = new Spec(oldDir, newDir, options.get("--old"), options.get("--new"),
-                        number(options, "--arity", 0),
-                        number(options, "--min", Integer.MIN_VALUE), number(options, "--max", Integer.MAX_VALUE),
-                        number(options, "--timeout-ms", 10000), number(options, "--max-unroll", Spec.DEFAULT_UNROLL));
+                        options.get("--sig"),
+                        options.containsKey("--arity") ? number(options, "--arity", -1) : -1,
+                        min, max, options.get("--domains"),
+                        number(options, "--timeout-ms", 10000),
+                        number(options, "--max-unroll", Spec.DEFAULT_UNROLL),
+                        number(options, "--max-array-len", Spec.DEFAULT_ARRAY_LEN),
+                        number(options, "--max-witnesses", Spec.DEFAULT_WITNESSES),
+                        hasMin, hasMax);
                 result = new Analysis(spec).run();
             } catch (IllegalArgumentException e) {
-                result = new Result(ERROR, null, new Result.Stats(), e.getMessage(), null, null);
+                result = new Result(ERROR, null, new Result.Stats(), e.getMessage(), null, null, null);
             }
             save(out, result);
             print(out, result);
@@ -110,20 +125,28 @@ public final class Main {
             if (!spec.oldClasses().equals(spec.newClasses())) {
                 stream.println("classes: " + spec.oldClasses() + " vs " + spec.newClasses());
             }
-            stream.printf("%s vs %s | %d int(s) in [%d,%d]%n", spec.oldMethod(), spec.newMethod(),
-                    spec.arity(), spec.min(), spec.max());
+            String domDesc = spec.domains() != null ? "domains=[" + spec.domains() + "]"
+                    : "[" + spec.min() + "," + spec.max() + "]";
+            String sigDesc = spec.signature() != null ? spec.signature() : spec.arity() + " arg(s)";
+            stream.printf("%s vs %s | %s in %s%n", spec.oldMethod(), spec.newMethod(), sigDesc, domDesc);
         }
         if (r.status() == EQUIVALENT_IN_DOMAIN) stream.println("Equal return values throughout this domain.");
         if (r.status() == DIFFERENT) {
-            var w = r.counterexample();
-            stream.printf("input=%s old=%d new=%d%n", Arrays.toString(w.input()), w.oldValue(), w.newValue());
-            stream.println("old: " + String.join(" -> ", w.oldTrace()));
-            stream.println("new: " + String.join(" -> ", w.newTrace()));
+            List<Result.Witness> list = r.counterexamples() != null && !r.counterexamples().isEmpty()
+                    ? r.counterexamples() : List.of(r.counterexample());
+            for (int i = 0; i < list.size(); i++) {
+                var w = list.get(i);
+                String prefix = list.size() > 1 ? "#" + (i + 1) + " " : "";
+                stream.printf("%sinput=%s old=%s new=%s%n", prefix, w.input(), w.oldValue(), w.newValue());
+                stream.println(prefix + "old: " + String.join(" -> ", w.oldTrace()));
+                stream.println(prefix + "new: " + String.join(" -> ", w.newTrace()));
+            }
             stream.println("test: " + out.resolve(r.testFile()));
         }
         var s = r.stats();
-        stream.printf("paths=%d/%d pairs=%d diffQueries=%d solverCalls=%d confirmed=%d/%d elapsed=%dms%n",
-                s.oldPaths, s.newPaths, s.pairs, s.diffQueries, s.solverCalls, s.confirmed, s.candidates, s.elapsedMs);
+        stream.printf("paths=%d/%d pairs=%d diffQueries=%d solverCalls=%d skipped=%d confirmed=%d/%d elapsed=%dms%n",
+                s.oldPaths, s.newPaths, s.pairs, s.diffQueries, s.solverCalls, s.skippedSolverCalls,
+                s.confirmed, s.candidates, s.elapsedMs);
         if (s.merges + s.loopSummaries + s.calls > 0) {
             stream.printf("merges=%d loopSummaries=%d calls=%d%n", s.merges, s.loopSummaries, s.calls);
         }
