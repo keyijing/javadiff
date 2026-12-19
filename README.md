@@ -4,9 +4,9 @@
 
 **基于双版本符号执行与 SMT 约束求解的 Java 程序语义差异检测及回归测试生成工具**
 
-给定两个 Java 公开静态方法与输入范围，JavaDiff 判断是否存在同一组输入使两版方法在精确 JVM 语义（32/64 位定长位向量与一维基础类型数组 `QF_ABV`）下返回不同结果。发现差异时，工具在常驻隔离子 JVM 中通过双 `URLClassLoader` 回放核实，并自动生成无外部依赖的 JUnit 5 回归测试（支持原始类型 `assertEquals`、数组 `assertArrayEquals` 与多反例生成）。
+给定两个 Java 公开静态方法与输入范围，JavaDiff 判断是否存在同一组输入使两版方法在精确 JVM 语义（32/64 位定长位向量与一维基础类型数组 `QF_ABV`）下产生不同结果（含返回值及数组参数内容，支持带数组参数的 `void` 入口方法）。发现差异时，工具在常驻隔离子 JVM 中通过双 `URLClassLoader` 回放核实，并自动生成无外部依赖的 JUnit 5 回归测试（支持原始类型 `assertEquals`、数组 `assertArrayEquals` 与多反例生成）。
 
-[课程项目报告 (LaTeX 源码)](report/report.tex) · [课程项目报告 (PDF)](report/report.pdf) · [开源库改编案例](examples/demo/LibraryCases.java) · [扩展多类型与数组案例](examples/demo/ExtendedCases.java) · [评测清单](evaluation/cases.csv) · [归档实测结果](evaluation/results.csv)
+[课程项目报告 (LaTeX 源码)](report/report.tex) · [课程项目报告 (PDF)](report/report.pdf) · [开源库改编案例](examples/demo/LibraryCases.java) · [扩展多类型与数组案例](examples/demo/ExtendedCases.java) · [数组修改案例](examples/demo/ArrayMutationCases.java) · [评测清单](evaluation/cases.csv) · [归档实测结果](evaluation/results.csv)
 
 ## 目录结构
 
@@ -23,12 +23,12 @@ JavaDiff/
 │   └── Makefile                         # Linux 下 XeLaTeX 编译脚本
 ├── src/
 │   ├── main/java/javadiff/              # 核心源码（14 个模块：多类型、数组符号堆、循环摘要、Z3 求解、常驻回放池、测试生成与 CLI）
-│   └── test/java/javadiff/              # 自动化验收与扩展测试（85 个测试实例）、测试固件与双基线评测驱动
+│   └── test/java/javadiff/              # 自动化验收与扩展测试（107 个测试实例）、测试固件与双基线评测驱动
 ├── examples/
-│   ├── demo/                            # 单类路径示例与 20 组评测基础方法（同目录不同方法名，供 --classes 使用）
+│   ├── demo/                            # 单类路径示例与 30 组评测基础方法（同目录不同方法名，供 --classes 使用）
 │   └── versions/                        # 双构建目录同名类示例（old/ 与 new/ 同含 store.Pricing，供 --old-classes/--new-classes 使用）
 └── evaluation/
-    ├── cases.csv                        # 20 组共 40 对评测用例清单（含 int/long/byte/char/boolean/int[]）
+    ├── cases.csv                        # 30 组共 60 对评测用例清单（含 int/long/byte/char/boolean、一维数组与 void 入口）
     └── results.csv                      # 报告引用的逐例归档评测结果
 ```
 
@@ -41,7 +41,7 @@ chmod +x ./gradlew
 ./gradlew clean test
 ```
 
-该命令会自动拉取对应平台架构的 Z3 原生库、构建命令行分发包、编译示例并运行全部 85 个自动化测试。若仅需准备可执行程序与示例类，可运行：
+该命令会自动拉取对应平台架构的 Z3 原生库、构建命令行分发包、编译示例并运行全部 107 个自动化测试。若仅需准备可执行程序与示例类，可运行：
 
 ```bash
 ./gradlew demo
@@ -77,11 +77,11 @@ chmod +x ./gradlew
 ### 3. 一维数组对比、独立参数域与多反例生成
 
 ```bash
-# 数组返回方法对比（自动生成 assertArrayEquals 回归测试）
+# 数组方法对比（自动生成 assertArrayEquals 回归测试）
 ./build/install/javadiff/bin/javadiff \
   --classes "build/demo" \
-  --old "demo.ExtendedCases#reverseCopy" \
-  --new "demo.ExtendedCases#brokenReverse" \
+  --old "demo.ArrayMutationCases#compactAndZero" \
+  --new "demo.ArrayMutationCases#compactNoZero" \
   --max-array-len 5 \
   --out "build/diff-array"
 
@@ -149,14 +149,14 @@ javac --release 17 -g -d build/v2 examples/versions/new/store/Pricing.java
 | `--help` | 打印命令行用法并以退出码 `0` 退出 |
 
 **支持的类型与字节码范围**：
-- **支持类型**：`int`、`long`、`boolean`、`byte`、`short`、`char` 及对应一维数组 `int[]`、`long[]`、`boolean[]`、`byte[]`、`short[]`、`char[]`；同时检测返回值与输入数组的就地修改差异，并在参数包含数组时支持 `void` 入口方法。
+- **支持类型**：`int`、`long`、`boolean`、`byte`、`short`、`char` 及对应一维数组 `int[]`、`long[]`、`boolean[]`、`byte[]`、`short[]`、`char[]`；同时检测返回值与数组参数的内容变化，并在参数包含数组时支持 `void` 入口方法。
 - **支持指令与内建纯函数**：完整 32/64 位算术、位运算、移位、窄化/拓宽转换（`I2L`/`L2I`/`I2B`/`I2S`/`I2C`）、`LCMP`、栈重排（`DUP*`/`POP2`/`SWAP`）、`NEWARRAY`/`ARRAYLENGTH`/`*ALOAD`/`*ASTORE`、`IFNULL`/`IFNONNULL`/`IF_ACMP*`、`TABLESWITCH`/`LOOKUPSWITCH`、同版本类路径静态辅助调用，以及 `Math.min`/`max`/`abs`（`int`/`long`）、`Integer.compare`/`compareUnsigned`/`signum`/`bitCount`/`numberOfLeadingZeros`/`numberOfTrailingZeros`、`Long.compare`/`compareUnsigned`/`signum`。
 - **路径级安全降级**：无法排除除零、负数组长度、空指针或数组越界时，工具记录不完备诊断并在安全子域继续搜索（仍可能在其他安全分支确认 `DIFFERENT`，但绝不会误判 `EQUIVALENT_IN_DOMAIN`）。
 - **暂不支持**：一般对象实例、多维数组、静态/实例字段读写、浮点类型、显式 `try-catch` 异常处理、并发与本地方法。
 
 | 首行状态 | 退出码 | 含义 |
 |---|---:|---|
-| `EQUIVALENT_IN_DOMAIN` | 0 | 在给定域与数组长度上界内，全部可行输入均已覆盖，且返回值与输入数组最终内容均无差异 |
+| `EQUIVALENT_IN_DOMAIN` | 0 | 在给定域与数组长度上界内，全部可行输入均已覆盖，且两版结果（返回值及数组参数内容）完全一致 |
 | `DIFFERENT` | 1 | 至少找到一个经独立子 JVM 确认的反例，并生成 JUnit 5 回归测试 |
 | `ERROR` | 2 | 参数非法、类路径或签名错误、运行环境或写文件失败，详情见标准错误流 |
 | `UNKNOWN` | 3 | 触发不支持结构、除零/越界风险、超时、求解未知、资源或展开上限、回放失败，绝不据此断言一致 |
@@ -164,8 +164,11 @@ javac --release 17 -g -d build/v2 examples/versions/new/store/Pricing.java
 ## 复现实验与编译 LaTeX 报告
 
 ```bash
-# 运行 20 组共 40 对双基线对照实验（结果写入 build/experiment/results.csv，不覆盖归档文件）
+# 运行 30 组共 60 对双基线对照实验（结果写入 build/experiment/results.csv，不覆盖归档文件）
 ./gradlew experiment
+
+# 运行数组求解策略对比（纯数组理论 vs 长度枚举 vs 两阶段策略）
+./gradlew experiment --args="--ablation"
 
 # 编译正式课程项目报告（需要 TeX Live / XeLaTeX）
 make -C report

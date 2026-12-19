@@ -13,6 +13,7 @@
 % ===== 表格与图表 =====
 \usepackage{booktabs}
 \usepackage{tabularx}
+\usepackage{xltabular}
 \usepackage{array}
 \usepackage{caption}
 \usepackage{tikz}
@@ -48,8 +49,8 @@
     keepspaces=true,
     showstringspaces=false,
     tabsize=4,
-    aboveskip=6pt,
-    belowskip=6pt,
+    aboveskip=4pt,
+    belowskip=4pt,
     xleftmargin=4pt,
     xrightmargin=4pt
 }
@@ -84,10 +85,10 @@
 
 为此，本项目结合控制流分析、函数摘要、SMT 求解与符号执行技术，实现命令行工具 \textbf{JavaDiff}。给定新旧两个 Java 公开静态方法及输入范围，工具会自动找出能复现差异的具体输入，并生成独立的 JUnit 5 回归测试；若两版在指定范围内结果完全一致，则给出等价判定。主要工作包括：
 \begin{enumerate}
-    \item \textbf{多类型与一维数组分析}：直接分析 Java 字节码，支持 6 种基础类型与对应一维数组，准确处理整数溢出、数组原地修改、辅助方法调用与常用数学/位运算函数，并对除零和数组越界做保守保护。
-    \item \textbf{分析加速与性能优化}：在分支汇合处合并状态以控制路径数量，跳过结果已确定的冗余求解，为常见计数循环直接推导公式，并复用常驻子进程完成反例核实。
-    \item \textbf{可靠等价判定与工程支持}：将双版本分析结果合并为单次差异求解，并校验输入范围是否完整覆盖；支持目录与 \code{.jar} 包、两版同名类对比、签名自动识别、按参数设置范围与多反例测试生成。
-    \item \textbf{系统测试与对比评测}：编写 85 项自动化测试并构建 20 组（40 对）评测用例，与均匀随机测试、边界偏置随机测试开展定量对比。
+    \item \textbf{多类型与一维数组分析}：直接分析 Java 字节码，支持 6 种基础类型与对应一维数组，准确处理整数溢出、数组操作、辅助方法调用与常用数学/位运算函数，并对除零和数组越界做保守保护。
+    \item \textbf{分析加速与性能优化}：在分支汇合处合并状态，跳过结果已确定的冗余求解，为常见计数循环直接推导公式，对数组采用“数组理论 + 长度枚举”两阶段求解，并复用常驻子进程完成反例核实。
+    \item \textbf{可靠等价判定与工程支持}：将双版本分析结果合并为差异求解，并校验输入范围是否完整覆盖；支持目录与 \code{.jar} 包、两版同名类对比、签名自动识别、按参数设置范围与多反例测试生成。
+    \item \textbf{系统测试与对比评测}：编写 107 项自动化测试并构建 30 组（60 对）评测用例，开展数组求解消融实验，并与均匀随机测试、边界偏置随机测试进行定量对比。
 \end{enumerate}
 
 % ============================================================
@@ -196,7 +197,7 @@ JavaDiff 的分析流程分为输入校验、双版本符号执行、合并差�
 
 \textbf{整数与标准库语义}：为了准确反映 Java 的补码溢出（如 \code{Integer.MAX\_VALUE + 1} 回绕），工具用 32/64 位定长位向量对整数算术、位运算和类型转换建模~\cite{jvms21,smtlib}，并内置 \code{Math}（\code{min}、\code{max}、\code{abs}）、\code{Integer} 与 \code{Long} 中常用纯函数的等价规则。
 
-\textbf{一维数组与风险保护}：工具在符号内存中记录每个数组的内容与长度，支持分支内的数组赋值，也支持调用 \code{void} 静态辅助方法（如原地交换元素 \code{swap}）并把修改带回调用处。执行除法、取余或数组读写前，先由 Z3 检查是否存在除零、负长度、空引用或越界风险。一旦存在风险，工具会记下不完备标记，并只在安全范围内继续分析——既不影响其他分支找出真实反例，也避免无反例时误判等价。
+\textbf{一维数组与风险保护}：工具为每个输入和新建数组分配编号，用映射记录各引用可能指向的数组及对应条件，支持分支内的数组修改和 \code{void} 静态辅助方法调用（如交换元素 \code{swap}）。执行除法、取余或数组读写前，先由 Z3 检查是否存在除零、负长度、空引用或越界风险；一旦存在风险即记下不完备标记，并只在安全范围内继续分析，既不影响找出真实反例，也避免误判等价。
 
 \subsection{状态合并与循环处理}
 
@@ -206,10 +207,11 @@ JavaDiff 的分析流程分为输入校验、双版本符号执行、合并差�
 
 \subsection{差异求解、覆盖校验与隔离回放}
 
-符号执行完成后，工具将新旧两版的返回结果与最终数组状态汇总为单次差异查询，避免路径两两组合的开销。对于返回数组或被修改的输入数组，工具通过检查空值状态、长度或某个合法下标处的元素是否不同来判断差异，无需引入量词（未被修改的输入数组直接跳过，不增加求解负担）。需要多个反例时，每确认一个便在后续查询中将其排除。如果差异无解且全程无截断与风险，工具会再核查范围 $D$ 内是否遗漏了任何输入，确认完整覆盖后才判定等价。
+符号执行完成后，工具将新旧两版的返回结果与最终数组状态汇总求解，避免路径两两组合的开销。针对数组参数，工具采用两阶段策略：先按数组理论在符号长度下单趟求解，以快速处理结构简单或长度上限较大的方法；若短时间内未得出结论，再按数组总长度从小到大枚举具体长度组合，把每个定长数组直接展开为独立位向量元素求解，从而避开数组理论开销并优先找到最短反例。需要多个反例时，每确认一个便在后续查询中将其排除。如果差异无解且全程无截断与风险，工具会再核查范围 $D$ 内是否遗漏了任何输入，确认完整覆盖后才判定等价。
 
-求得候选反例后，工具交由常驻子 JVM 进程实际运行核实：每次回放为新旧两版分别创建独立的类加载器，传入深拷贝后的数组参数，并同步核对返回值与调用后的输入数组内容；若目标代码超时则强杀并自动重建子进程。确认差异后，工具自动生成不依赖自身环境的 JUnit 5 测试，直接调用新版方法并对返回值（非 \code{void} 时）及发生差异的输入数组生成 \code{assertEquals} 或 \code{assertArrayEquals} 断言。
+求得候选反例后，工具交由常驻子 JVM 进程实际运行核实：每次回放为新旧两版分别创建独立的类加载器，传入深拷贝后的数组参数，并同步核对返回值与调用后的数组内容；若目标代码超时则强杀并自动重建子进程。确认差异后，工具自动生成不依赖自身环境的 JUnit 5 测试，直接调用新版方法并对返回值（非 \code{void} 时）及发生差异的数组参数生成 \code{assertEquals} 或 \code{assertArrayEquals} 断言。
 
+\clearpage
 \subsection{模块划分与调用流程}
 
 核心实现位于 \code{src/main/java/javadiff/} 目录下，按职责划分为入口与配置、字节码加载与主控、符号执行引擎、回放与测试生成四组模块。表~\ref{tab:modules} 列出各文件的核心职责，图~\ref{fig:modules} 展示模块之间的调用与数据流转关系。
@@ -317,6 +319,7 @@ JavaDiff 的分析流程分为输入校验、双版本符号执行、合并差�
 \label{fig:modules}
 \end{figure}
 
+\clearpage
 % ============================================================
 \section{使用方式}
 % ============================================================
@@ -334,10 +337,11 @@ JavaDiff 的分析流程分为输入校验、双版本符号执行、合并差�
   --old "store.Pricing#quote" --new "store.Pricing#quote" \
   --min 0 --max 50 --out "build/pricing"
 
-# 3. 数组方法对比，以及独立参数范围与多反例生成
+# 3. 数组方法（含 void 入口）对比，以及独立参数范围与多反例生成
 ./build/install/javadiff/bin/javadiff --classes "build/demo" \
-  --old "demo.ExtendedCases#reverseCopy" --new "demo.ExtendedCases#brokenReverse" \
-  --max-array-len 5 --out "build/diff-array"
+  --old "demo.ArrayMutationCases#insertionSort" \
+  --new "demo.ArrayMutationCases#insertionSortBug" \
+  --max-array-len 4 --out "build/diff-array"
 ./build/install/javadiff/bin/javadiff --classes "build/demo" \
   --old "demo.Rules#inRange(int,int)" --new "demo.Rules#exclusive(int,int)" \
   --domains "50..60,55..70" --max-witnesses 3 --out "build/diff-multi"
@@ -349,8 +353,8 @@ JavaDiff 的分析流程分为输入校验、双版本符号执行、合并差�
 
 下面选取三类典型场景，展示 JavaDiff 在实际改动中的检测与证明能力（开源库改编用例的差异版均为评测构造的改动版本，非原项目存在的缺陷）：
 \begin{enumerate}
-    \item \textbf{开源库整数与循环逻辑}：在 OpenJDK \path{Preconditions.checkFromIndexSize} 改编用例中，将防溢出写法 \code{size <= length - offset} 误改为 \code{offset + size <= length}，只在大非负数相加溢出时才会出错；JavaDiff 直接定位溢出反例，并证明等价写法 \code{checkEnd} 在全 32 位域一致。在 Netty \path{calculateNewCapacity} 改编用例中，循环条件由 \code{<} 改为 \code{<=} 后的额外扩容在 \code{limit = 64} 时会被外层 \code{Math.min} 掩盖；联合分析循环与上限后，工具给出真正可见的反例 \code{(64, 193)}（返回值 \code{64 -> 128}）。在 Spring \path{ExponentialBackOff} 改编用例中，工具跨私有方法定位唯一超限反例 \code{attempt = 6}，并证明提前返回的版本等价。
-    \item \textbf{64 位整数与一维数组}：在 64 位饱和加法中，JavaDiff 在完整的 $2^{128}$ 输入空间内证明了显式边界判断与无分支位运算判溢写法严格等价。在数组逆序 \code{reverseCopy} 中，旧版通过 \code{private static void swap} 原地交换元素，改动版因条件 \code{lo + 1 < hi} 漏掉了偶数长度数组的中间一对元素；工具准确找出 4 元素数组反例并生成 \code{assertArrayEquals} 测试。
+    \item \textbf{开源库整数与循环逻辑}：在 OpenJDK \path{Preconditions.checkFromIndexSize} 改编用例中，将防溢出写法 \code{size <= length - offset} 误改为 \code{offset + size <= length}，只在大非负数相加溢出时才会出错；JavaDiff 直接定位溢出反例，并证明等价写法 \code{checkEnd} 在全 32 位域一致。在 Netty \path{calculateNewCapacity} 改编用例中，循环条件由 \code{<} 改为 \code{<=} 后的额外扩容在 \code{limit = 64} 时会被外层 \code{Math.min} 掩盖；联合分析循环与上限后，工具给出真正可见的反例 \code{(256, 461)}（返回值 \code{256 -> 461}）。在 Spring \path{ExponentialBackOff} 改编用例中，工具跨私有方法定位唯一超限反例 \code{attempt = 6}，并证明提前返回的版本等价。
+    \item \textbf{64 位整数与一维数组}：在 64 位饱和加法中，JavaDiff 在完整的 $2^{128}$ 输入空间内证明了显式边界判断与无分支位运算判溢写法严格等价。在数组压紧 \code{compactAndZero} 与漏写尾部清零的 \code{compactNoZero} 对比中，两版返回值完全一致，仅数组内容存在差异；JavaDiff 在 115\,ms 内捕获最短单元素反例并生成包含 \code{assertArrayEquals} 的回归测试。此外，工具还能在全 32 位域内直接证明插入排序与冒泡排序（长度 $\le 4$）、两趟清零与单趟交换移动零元素（长度 $\le 5$）等价。
     \item \textbf{同路径常量修改}：在两个构建目录的同名类 \code{store.Pricing\#quote} 中，新版仅修改了私有 \code{switch} 某条分支的常量返回值（\code{case 20} 由 3 改为 4）。两版控制流路径完全一致，单纯依赖分支覆盖率无法察觉，而 JavaDiff 通过双类加载器隔离加载捕获反例 \code{[32, 20]}（返回值 \code{96 -> 128}）。
 \end{enumerate}
 
@@ -360,85 +364,102 @@ JavaDiff 的分析流程分为输入校验、双版本符号执行、合并差�
 
 \subsection{评测集与对比设置}
 
-评测集包含 \textbf{20 个基础方法}，每组各配一个差异版（\code{D}）和一个等价版（\code{E}），共 \textbf{40 对}用例（表~\ref{tab:dataset}）。其中 01--15 组覆盖 32 位整数边界、溢出与开源库策略，16--20 组覆盖 64 位长整型、\code{byte}/\code{char}/\code{boolean}、一维数组查找与逆序以及变量步长计数循环。差异版均经实测反例核验，等价版通过全输入核查、代数恒等式或循环不变式确立基准结论。值得注意的是，08E 在 $[0, 60]^2$ 内等价，但放宽到全 32 位域后会因减法下溢产生差异，说明小范围等价不能直接推广到全域。
+评测集包含 \textbf{30 个基础方法}，每组各配一个差异版（\code{D}）和一个等价版（\code{E}），共 \textbf{60 对}用例（表~\ref{tab:dataset}）。其中 01--15 组覆盖 32 位整数边界、溢出与开源库策略；16--20 组覆盖 64 位长整型、\code{byte}/\code{char}/\code{boolean}、一维数组查找与逆序返回以及变量步长计数循环；21--30 组涵盖 10 组常见数组修改操作（排序、压紧、去重、零元素后移、区间截断、前缀和、循环右移、ASCII 字节转大写、字符替换与双数组交换），包含 5 组 \code{void} 入口、3 组仅数组内容不同的差异对（22D、23D、30D）及多数组参数。差异版均经实测反例核验，等价版通过全输入核查、代数恒等式或循环不变式确立基准结论。值得注意的是，08E 在 $[0, 60]^2$ 内等价，但放宽到全 32 位域后会因减法下溢产生差异，说明小范围等价不能直接推广到全域。
 
-\begin{table}[htbp]
-\centering
-\caption{20 组（40 对）评测用例的分类、签名、范围与基准结论}
-\label{tab:dataset}
-\scriptsize
-\setlength{\tabcolsep}{3pt}
-\renewcommand{\arraystretch}{1.06}
-\begin{tabularx}{\textwidth}{c l l l L L}
+{\scriptsize
+\setlength{\tabcolsep}{2.6pt}
+\renewcommand{\arraystretch}{0.96}
+\begin{xltabular}{\textwidth}{c l l l >{\hsize=1.04\hsize}L >{\hsize=0.96\hsize}L}
+\caption{30 组（60 对）评测用例的分类、签名、范围与基准结论}
+\label{tab:dataset} \\
 \toprule
-\textbf{组} & \textbf{测试点（基础方法）} & \textbf{签名} & \textbf{输入范围 / 数组上限} & \textbf{差异版 D（差异原因 / 触发占比）} & \textbf{等价版 E（等价依据）} \\
+\textbf{组} & \textbf{测试点（基础方法）} & \textbf{签名} & \textbf{范围 / 上限} & \textbf{差异版 D（差异原因 / 占比）} & \textbf{等价版 E（等价依据）} \\
 \midrule
+\endfirsthead
+\multicolumn{6}{c}{\small\bfseries 表~\thetable（续）：30 组（60 对）评测用例的分类、签名、范围与基准结论} \\[3pt]
+\toprule
+\textbf{组} & \textbf{测试点（基础方法）} & \textbf{签名} & \textbf{范围 / 上限} & \textbf{差异版 D（差异原因 / 占比）} & \textbf{等价版 E（等价依据）} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\bottomrule
+\endlastfoot
 01 & 单边界条件（\code{feeOld}） & \code{(I)I} & $[0,200]$ & \code{feeNew}：仅 $x=100$（$1/201$） & \code{feeRewrite}：条件取反改写 \\ \rowsep
 02 & 双参数区间（\code{inRange}） & \code{(II)I} & $[0,200]$ & \code{exclusive}：$x=\mathrm{limit}$（$201/40401$） & \code{renamed}：仅重命名形参 \\ \rowsep
-03 & 三参数嵌套分支（\code{maximum}） & \code{(III)I} & 全 32 位域 & \code{wrongMax}：反例 \code{(2,1,3)} & \code{runningMax}：前缀最大值等价 \\ \rowsep
-04 & 加法上溢判断（\code{grows}） & \code{(I)I} & 全 32 位域 & \code{always}：反例 \code{MAX\_VALUE} & \code{hasRoom}：$x+1>x \iff x\neq 2^{31}-1$ \\ \rowsep
-05 & 最小整数取负（\code{negate}） & \code{(I)I} & 全 32 位域 & \code{saturate}：反例 \code{MIN\_VALUE} & \code{subtract}：模 $2^{32}$ 下 $0-x \equiv -x$ \\ \rowsep
-06 & 双侧区间截断（\code{clamp}） & \code{(I)I} & $[-32,32]$ & \code{wider}：上界改 21（$12/65$） & \code{clipped}：交换截断顺序 \\ \rowsep
+03 & 三参嵌套分支（\code{maximum}） & \code{(III)I} & 全 32 位 & \code{wrongMax}：反例 \code{(2,1,3)} & \code{runningMax}：前缀最大值等价 \\ \rowsep
+04 & 加法上溢（\code{grows}） & \code{(I)I} & 全 32 位 & \code{always}：反例 \code{MAX\_VALUE} & \code{hasRoom}：$x+1>x \iff x\neq 2^{31}-1$ \\ \rowsep
+05 & 最小整数取负（\code{negate}） & \code{(I)I} & 全 32 位 & \code{saturate}：反例 \code{MIN\_VALUE} & \code{subtract}：模 $2^{32}$ 下 $0-x \equiv -x$ \\ \rowsep
+06 & 双侧截断（\code{clamp}） & \code{(I)I} & $[-32,32]$ & \code{wider}：上界改 21（$12/65$） & \code{clipped}：交换截断顺序 \\ \rowsep
 07 & 短路或判断（\code{outside}） & \code{(I)I} & $[-20,20]$ & \code{earlier}：仅 $x=7$（$1/41$） & \code{inside}：德摩根律等价 \\ \rowsep
 08 & 局部域减法（\code{stock}） & \code{(II)I} & $[0,60]$ & \code{shortage}：负差返 $-1$（$1830/3721$） & \code{balance}：域内减法无溢 \\ \rowsep
-09 & 三参模加封顶（\code{credit}） & \code{(III)I} & 全 32 位域 & \code{movedTerm}：反例 \code{(MAX,1,10)} & \code{capped}：模加法交换律 \\ \rowsep
-10 & 双参相等判断（\code{transfer}） & \code{(II)I} & 全 32 位域 & \code{positiveOnly}：反例 \code{(-1,-1)} & \code{byDifference}：$\mathrm{to}-\mathrm{from}=0$ \\ \rowsep
-11 & 开源防溢出切片（\code{validSlice}） & \code{(III)I} & 全 32 位域 & \code{addFirst}：反例 \code{(MAX,1,MAX)} & \code{checkEnd}：非负溢必小于起点 \\ \rowsep
-12 & 开源倍增循环（\code{capacity}） & \code{(II)I} & $[0,1024]$ & \code{growOnEqual}：多扩（$3136/1050625$） & \code{growIfNeeded}：入口判断+\code{do-while} \\ \rowsep
-13 & 开源退避循环（\code{retryDelay}） & \code{(I)I} & $[-2,10]$ & \code{extraRetry}：仅 $6$（$1/13$） & \code{stopAtCap}：达上限提前返回 \\ \rowsep
-14 & 百万次计数循环（\code{parkingFee}） & \code{(II)I} & $[0,10^6]$ & \code{higherRate}：反例 \code{(1,0)} & \code{directFee}：归纳 $c_0 + 3k$ \\ \rowsep
-15 & 16 位逐位汇聚（\code{activeFlags}） & \code{(I)I} & $[0,65535]$ & \code{skipTopBit}：漏高位（$32768/65536$） & \code{countBits}：右移掩码求和 \\
+09 & 三参模加封顶（\code{credit}） & \code{(III)I} & 全 32 位 & \code{movedTerm}：反例 \code{(MAX,1,10)} & \code{capped}：模加法交换律 \\ \rowsep
+10 & 双参相等（\code{transfer}） & \code{(II)I} & 全 32 位 & \code{positiveOnly}：反例 \code{(-1,-1)} & \code{byDifference}：$\mathrm{to}-\mathrm{from}=0$ \\ \rowsep
+11 & 防溢切片（\code{validSlice}） & \code{(III)I} & 全 32 位 & \code{addFirst}：反例 \code{(MAX,1,MAX)} & \code{checkEnd}：非负溢必小于起点 \\ \rowsep
+12 & 倍增循环（\code{capacity}） & \code{(II)I} & $[0,1024]$ & \code{growOnEqual}：多扩（$3136/1050625$） & \code{growIfNeeded}：入口判断+\code{do-while} \\ \rowsep
+13 & 退避循环（\code{retryDelay}） & \code{(I)I} & $[-2,10]$ & \code{extraRetry}：仅 $6$（$1/13$） & \code{stopAtCap}：达上限提前返回 \\ \rowsep
+14 & 百万计数（\code{parkingFee}） & \code{(II)I} & $[0,10^6]$ & \code{higherRate}：反例 \code{(1,0)} & \code{directFee}：归纳 $c_0 + 3k$ \\ \rowsep
+15 & 16 位汇聚（\code{activeFlags}） & \code{(I)I} & $[0,65535]$ & \code{skipTopBit}：漏高位（$32768/65536$） & \code{countBits}：右移掩码求和 \\
 \midrule
-16 & 64 位饱和加法（\code{safeAddLong}） & \code{(JJ)J} & 全 64 位域 & \code{rawAddLong}：反例 \code{(MAX\_L,1)} & \code{xorAddLong}：无分支位运算判溢 \\ \rowsep
-17 & 短整型与布尔（\code{validAsciiHeader}） & \code{(BCZ)Z} & 全类型域 & \code{looseAsciiHeader}：\code{(0,128,true)} & \code{rewriteAsciiHeader}：位掩码化简 \\ \rowsep
-18 & 一维数组查找（\code{firstIndexOf}） & \code{([II)I} & 全 32 位 / $L\le 6$ & \code{skipLastIndexOf}：反例 \code{[5],5} & \code{whileIndexOf}：等价 \code{while} 重写 \\ \rowsep
-19 & 数组逆序返回（\code{reverseCopy}） & \code{([I)[I} & 全 32 位 / $L\le 5$ & \code{brokenReverse}：反例 \code{[1,2]} & \code{directReverse}：下标映射等价 \\ \rowsep
-20 & 变量步长计数循环（\code{linearAccum}） & \code{(III)I} & $[0,10^6]$ & \code{offByOneAccum}：反例 \code{(1,5,0)} & \code{closedAccum}：归纳 $c_0 + n\cdot s$ \\
-\bottomrule
-\end{tabularx}
-\end{table}
+16 & 64 位饱和加（\code{safeAddLong}） & \code{(JJ)J} & 全 64 位 & \code{rawAddLong}：反例 \code{(MAX\_L,1)} & \code{xorAddLong}：无分支位运算判溢 \\ \rowsep
+17 & 短整型布尔（\code{validAsciiHeader}） & \code{(BCZ)Z} & 全类型 & \code{looseAsciiHeader}：\code{(0,128,true)} & \code{rewriteAsciiHeader}：位掩码化简 \\ \rowsep
+18 & 数组查找（\code{firstIndexOf}） & \code{([II)I} & 全 32 位, $L\le 6$ & \code{skipLastIndexOf}：漏末元 \code{[5],5} & \code{whileIndexOf}：等价 \code{while} 重写 \\ \rowsep
+19 & 逆序返回（\code{reverseCopy}） & \code{([I)[I} & 全 32 位, $L\le 5$ & \code{brokenReverse}：漏偶中对 \code{[1,2]} & \code{directReverse}：下标映射等价 \\ \rowsep
+20 & 变步长累加（\code{linearAccum}） & \code{(III)I} & $[0,10^6]$ & \code{offByOneAccum}：反例 \code{(1,5,0)} & \code{closedAccum}：归纳 $c_0 + n\cdot s$ \\
+\pagebreak
+21 & 插入排序（\code{insertionSort}） & \code{([I)V} & 全 32 位, $L\le 4$ & \code{insertionSortBug}：\code{j>0} 漏首元 & \code{bubbleSort}：冒泡排序等价 \\ \rowsep
+22 & 压紧清零（\code{compactAndZero}） & \code{([II)I} & 全 32 位, $L\le 5$ & \code{compactNoZero}：同返值，漏清零 & \code{compactSkipSelf}：跳过自拷贝等价 \\ \rowsep
+23 & 相邻去重（\code{dedupAdjacent}） & \code{([I)I} & 全 32 位, $L\le 5$ & \code{dedupMissingLastCopy}：同返值漏末元 & \code{dedupLookAhead}：前瞻比较等价 \\ \rowsep
+24 & 后移零元（\code{moveZeros}） & \code{([I)V} & 全 32 位, $L\le 5$ & \code{moveZerosMissLastZero}：漏清末位 & \code{moveZerosBySwap}：单趟交换等价 \\ \rowsep
+25 & 区间截断（\code{clampInPlace}） & \code{([III)I} & 全 32 位, $L\le 5$ & \code{clampRejectEqualBounds}：拒 \code{lo==hi} & \code{clampWithHelper}：辅助方法改写 \\ \rowsep
+26 & 前缀和（\code{prefixSumInPlace}） & \code{([I)V} & 全 32 位, $L\le 5$ & \code{prefixSumRightToLeft}：逆向累加错 & \code{prefixSumWithAcc}：显式累加器等价 \\ \rowsep
+27 & 循环右移（\code{rotateRightOne}） & \code{([I)V} & 全 32 位, $L\le 5$ & \code{rotateRightForwardShift}：正向覆盖错 & \code{rotateRightByReverse}：两次反转等价 \\ \rowsep
+28 & ASCII 大写（\code{asciiToUpper}） & \code{([B)V} & \code{byte}, $L\le 5$ & \code{asciiToUpperMissZ}：漏字符 \code{'z'} & \code{asciiToUpperBitmask}：位掩码清 5 位 \\ \rowsep
+29 & 字符替换（\code{replaceChar}） & \code{([CCC)I} & \code{char}, $L\le 5$ & \code{replaceCharOnlyFirst}：仅替换首个 & \code{replaceCharReverse}：逆序遍历等价 \\ \rowsep
+30 & 前缀交换（\code{swapPrefix}） & \code{([I[I)I} & 全 32 位, $L\le 4$ & \code{swapPrefixMissingTemp}：同返值坏 \code{b} & \code{swapPrefixXor}：异或交换等价 \\
+\end{xltabular}}
 
 在项目根目录运行 \code{./gradlew experiment} 即可复现全部实验。预热消除冷启动后，每对方法在统一的 \textbf{2,000\,ms} 预算下分别运行三种方案：（1）\textbf{JavaDiff}（完整分析、求解、覆盖校验与子 JVM 核实）；（2）\textbf{均匀随机测试}（在范围与数组长度上均匀抽样，首次命中差异即停）；（3）\textbf{边界偏置随机测试}（每个数值参数以 20\% 概率优先抽取上下界及零点邻域 $\{l, u, 0, \pm 1, l+1, u-1\}$，数组长度以 20\% 概率抽取空数组或最大长度）。
 
 \subsection{实测结果}
 
-表~\ref{tab:summary} 与图~\ref{fig:perf}、图~\ref{fig:all40} 汇总了三方总体对比、常量跳过收益与 20 组耗时分布；表~\ref{tab:percase} 列出逐组实测明细。
+表~\ref{tab:summary} 与图~\ref{fig:perf}、图~\ref{fig:all60} 汇总了三方总体对比、数组两阶段求解消融对比与 30 组耗时分布；表~\ref{tab:percase} 列出逐组实测明细。
 
-\begin{table}[htbp]
+\begin{table}[!htbp]
 \centering
-\caption{40 对评测总体三方对比（均含全部样本）}
+\caption{60 对评测总体三方对比（均含全部样本）}
 \label{tab:summary}
 \footnotesize
 \setlength{\tabcolsep}{6pt}
 \renewcommand{\arraystretch}{1.15}
 \begin{tabularx}{\textwidth}{L r r r}
 \toprule
-\textbf{评测指标} & \textbf{JavaDiff (40 对)} & \textbf{均匀随机 (40 对)} & \textbf{边界随机 (40 对)} \\
+\textbf{评测指标} & \textbf{JavaDiff (60 对)} & \textbf{均匀随机 (60 对)} & \textbf{边界随机 (60 对)} \\
 \midrule
-真实差异检出（D 组） & \textbf{20 / 20 (100\%)} & 16 / 20 (80\%) & 20 / 20 (100\%) \\
-等价严格证明（E 组） & \textbf{20 / 20 (0 误报)} & 0 / 20（无法证明） & 0 / 20（无法证明） \\
-反例确认 / 复现 / 测试通过 & \textbf{20 / 20 / 20} & — & — \\
-总耗时（ms） & \textbf{3,931} & 48,037 & 40,020 \\
-D 组中位 / 均值（ms） & \textbf{54.5} / 79.6 & 0 / 401.9 & 0 / 1.0 \\
-E 组中位 / 均值（ms） & \textbf{49.5} / 117.0 & 2,000 / 2,000 & 2,000 / 2,000 \\
-Z3 实际调用 / 跳过次数 & \textbf{749} / \textbf{378} & — & — \\
-动态采样总次数 & — & 183,607,401 & 129,973,999 \\
+真实差异检出（D 组） & \textbf{30 / 30 (100\%)} & 21 / 30 (70.0\%) & 30 / 30 (100\%) \\
+等价严格证明（E 组） & \textbf{30 / 30 (0 误报)} & 0 / 30（无法证明） & 0 / 30（无法证明） \\
+反例确认 / 复现 / 测试通过 & \textbf{30 / 30 / 30} & — & — \\
+总耗时（ms） & \textbf{4,179} & 78,017 & 60,004 \\
+D 组中位 / 均值（ms） & \textbf{18.5} / 37.5 & 0 / 600.6 & 0 / 0.1 \\
+E 组中位 / 均值（ms） & \textbf{18.5} / 101.8 & 2,000 / 2,000 & 2,000 / 2,000 \\
+Z3 实际调用 / 跳过次数 & \textbf{2,968} / \textbf{3,357} & — & — \\
+动态采样总次数 & — & 1,277,754,693 & 844,995,362 \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\begin{figure}[htbp]
+\begin{figure}[!htbp]
 \centering
-\begin{minipage}[b]{0.47\textwidth}
+\begin{minipage}[b]{0.46\textwidth}
 \centering
 \begin{tikzpicture}
 \begin{axis}[
     ybar,
     bar shift=0pt,
-    width=0.96\textwidth, height=4.8cm,
+    width=0.96\textwidth, height=3.85cm,
     bar width=20pt,
     enlarge x limits=0.28,
-    title={40 对评测总耗时对比},
+    title={60 对评测总耗时对比},
     title style={font=\scriptsize\bfseries, yshift=-2pt},
     ylabel={总耗时 / s},
     symbolic x coords={JavaDiff, 边界随机, 均匀随机},
@@ -446,111 +467,125 @@ Z3 实际调用 / 跳过次数 & \textbf{749} / \textbf{378} & — & — \\
     x tick label style={font=\scriptsize},
     y tick label style={font=\scriptsize},
     ylabel style={font=\scriptsize},
-    ymin=0, ymax=56,
+    ymin=0, ymax=92,
     nodes near coords,
     nodes near coords style={font=\scriptsize, anchor=south},
     ymajorgrids=true, grid style={dashed, black!25}
 ]
-\addplot[fill=barblue!80, draw=barblue!95!black] coordinates {(JavaDiff,3.93)};
-\addplot[fill=barorange!75, draw=barorange!90!black] coordinates {(边界随机,40.02)};
-\addplot[fill=gray!45, draw=gray!80] coordinates {(均匀随机,48.04)};
+\addplot[fill=barblue!80, draw=barblue!95!black] coordinates {(JavaDiff,4.18)};
+\addplot[fill=barorange!75, draw=barorange!90!black] coordinates {(边界随机,60.00)};
+\addplot[fill=gray!45, draw=gray!80] coordinates {(均匀随机,78.02)};
 \end{axis}
 \end{tikzpicture}
 \end{minipage}\hfill
-\begin{minipage}[b]{0.50\textwidth}
+\begin{minipage}[b]{0.52\textwidth}
 \centering
 \begin{tikzpicture}
 \begin{axis}[
     ybar,
-    width=0.96\textwidth, height=4.8cm,
-    bar width=6.5pt,
+    width=0.96\textwidth, height=3.85cm,
+    bar width=4.3pt,
     enlarge x limits=0.13,
-    ylabel={Z3 求解调用次数},
-    symbolic x coords={15D, 15E, 18D, 18E, 19D, 19E},
+    ylabel={单例耗时 / ms},
+    symbolic x coords={18E, 30E, 24E, 21E, 25E, 29E},
     xtick=data,
     x tick label style={font=\scriptsize},
     y tick label style={font=\scriptsize},
     ylabel style={font=\scriptsize},
-    ymin=0, ymax=230,
-    nodes near coords,
-    nodes near coords style={font=\tiny, anchor=south},
-    legend style={at={(0.5,1.03)}, anchor=south, font=\scriptsize, draw=black!40, legend columns=2},
+    ymin=0, ymax=2250,
+    ytick={0,500,1000,1500,2000},
+    legend style={at={(0.5,1.03)}, anchor=south, font=\tiny, draw=black!40, legend columns=3, /tikz/every even column/.append style={column sep=6pt}},
     ymajorgrids=true, grid style={dashed, black!25}
 ]
-\addplot[fill=gray!42, draw=gray!80] coordinates {(15D,129) (15E,102) (18D,84) (18E,86) (19D,197) (19E,138)};
-\addplot[fill=barteal!80, draw=barteal!95!black] coordinates {(15D,63) (15E,34) (18D,54) (18E,54) (19D,91) (19E,67)};
-\legend{未启用跳过, 启用常量跳过}
+\addplot[fill=gray!45, draw=gray!80] coordinates {(18E,26) (30E,33) (24E,495) (21E,2009) (25E,2019) (29E,2015)};
+\addplot[fill=barblue!80, draw=barblue!95!black] coordinates {(18E,22) (30E,34) (24E,384) (21E,1084) (25E,453) (29E,130)};
+\addplot[fill=barteal!80, draw=barteal!95!black] coordinates {(18E,43) (30E,37) (24E,241) (21E,972) (25E,327) (29E,21)};
+\draw[dashed, warnred, semithick] (axis cs:18E,2000) -- (axis cs:29E,2000);
+\legend{纯数组理论, 两阶段策略, 长度枚举}
 \end{axis}
 \end{tikzpicture}
 \end{minipage}
-\caption{效率与求解优化对比：左图为 40 对评测总耗时，右图为循环与数组用例启用常量跳过前后的 Z3 调用次数}
+\caption{效率与数组求解策略对比：左图为 60 对评测总耗时，右图为代表性数组等价用例在三种策略下的耗时对比（虚线为 2,000\,ms 预算，\code{21E}/\code{25E}/\code{29E} 在纯数组理论下超时）}
 \label{fig:perf}
 \end{figure}
 
-\begin{figure}[htbp]
+\begin{figure}[!htbp]
 \centering
 \begin{tikzpicture}
 \begin{axis}[
-    width=0.98\textwidth, height=5.1cm,
+    width=0.98\textwidth, height=3.95cm,
     ylabel={单次分析耗时 / ms},
-    xlabel={评测组编号（01--15 为 32 位 \code{int}，16--20 为 \code{long}/短整型/数组/增强循环）},
-    symbolic x coords={01,02,03,04,05,06,07,08,09,10,11,12,13,14,15,16,17,18,19,20},
+    xlabel={评测组编号（01--15 为 32 位 \code{int}，16--20 为多类型与数组返回，21--30 为数组修改）},
+    symbolic x coords={01,02,03,04,05,06,07,08,09,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30},
     xtick=data,
-    x tick label style={font=\scriptsize},
+    x tick label style={font=\tiny},
     y tick label style={font=\scriptsize},
     xlabel style={font=\scriptsize},
     ylabel style={font=\scriptsize},
-    ymin=0, ymax=640,
+    ymin=0, ymax=1180,
     ymajorgrids=true, grid style={dashed, black!25},
-    legend style={at={(0.5,1.03)}, anchor=south, font=\scriptsize, legend columns=2, draw=black!40}
+    legend style={at={(0.5,1.03)}, anchor=south, font=\scriptsize, legend columns=2, draw=black!40, /tikz/every even column/.append style={column sep=10pt}}
 ]
-\addplot[ybar, ybar legend, bar width=6pt, fill=barblue!75, draw=barblue!95!black] coordinates {
-    (01,41) (02,47) (03,50) (04,38) (05,39) (06,36) (07,44) (08,40) (09,63) (10,36)
-    (11,64) (12,80) (13,94) (14,47) (15,99) (16,93) (17,59) (18,167) (19,384) (20,70)
+\addplot[ybar, ybar legend, bar width=4.2pt, fill=barblue!75, draw=barblue!95!black] coordinates {
+    (01,11) (02,16) (03,18) (04,13) (05,12) (06,13) (07,13) (08,13) (09,16) (10,10)
+    (11,17) (12,20) (13,22) (14,16) (15,18) (16,27) (17,16) (18,35) (19,82) (20,28)
+    (21,126) (22,115) (23,57) (24,122) (25,118) (26,23) (27,19) (28,45) (29,67) (30,18)
 };
-\addplot[color=barorange, thick, mark=*, mark size=1.8pt] coordinates {
-    (01,39) (02,35) (03,198) (04,33) (05,27) (06,34) (07,49) (08,37) (09,50) (10,32)
-    (11,558) (12,94) (13,46) (14,30) (15,65) (16,540) (17,71) (18,109) (19,237) (20,56)
+\addplot[color=barorange, thick, mark=*, mark size=1.6pt] coordinates {
+    (01,7) (02,7) (03,30) (04,11) (05,6) (06,10) (07,8) (08,10) (09,18) (10,8)
+    (11,45) (12,20) (13,17) (14,6) (15,11) (16,48) (17,10) (18,20) (19,36) (20,6)
+    (21,1076) (22,400) (23,87) (24,346) (25,452) (26,11) (27,19) (28,166) (29,130) (30,32)
 };
 \legend{差异组 D 耗时（含子 JVM 回放）, 等价组 E 耗时（纯符号证明）}
 \end{axis}
 \end{tikzpicture}
-\caption{JavaDiff 在全部 20 组（40 对）样例上的实测耗时}
-\label{fig:all40}
+\caption{JavaDiff 在全部 30 组（60 对）样例上的实测耗时}
+\label{fig:all60}
 \end{figure}
 
-\begin{table}[htbp]
+\begin{table}[!htbp]
 \centering
-\caption{20 组（40 对）逐例实测明细（全部 E 组均证明等价；全部 D 组回放与回归测试均通过）}
+\caption{30 组（60 对）逐例实测明细（全部 E 组均证明等价；全部 D 组回放与回归测试均通过）}
 \label{tab:percase}
-\scriptsize
-\setlength{\tabcolsep}{3.5pt}
-\renewcommand{\arraystretch}{1.06}
-\begin{tabularx}{\textwidth}{c r r c c L l l}
+\small
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\textwidth}{c r r L l l}
 \toprule
-\textbf{组} & \textbf{D (ms)} & \textbf{E (ms)} & \textbf{D 求解/跳过} & \textbf{E 求解/跳过} & \textbf{JavaDiff 实测反例（旧值 $\to$ 新值）} & \textbf{均匀随机（D）} & \textbf{边界随机（D）} \\
+\textbf{组} & \textbf{D (ms)} & \textbf{E (ms)} & \textbf{JavaDiff 实测反例（旧 $\to$ 新）} & \textbf{均匀随机（D）} & \textbf{边界随机（D）} \\
 \midrule
-01 & 41 & 39 & 5 / 0 & 6 / 0 & \code{[100]}（\code{0 -> 8}） & 235 次 & 123 次 \\
-02 & 47 & 35 & 9 / 0 & 10 / 0 & \code{[76, 76]}（\code{1 -> 0}） & 140 次 & 143 次 \\
-03 & 50 & 198 & 13 / 0 & 12 / 0 & \code{[-1691342845, ...]}（大 32 位） & 3 次 & 16 次 \\
-04 & 38 & 33 & 3 / 0 & 6 / 0 & \code{[2147483647]}（\code{0 -> 1}） & \textbf{11.1M 未中} & 3 次 \\
-05 & 39 & 27 & 3 / 0 & 2 / 0 & \code{[-2147483648]}（\code{MIN -> MAX}） & \textbf{10.1M 未中} & 61 次 \\
-06 & 36 & 34 & 9 / 0 & 10 / 0 & \code{[32]}（\code{20 -> 21}） & 4 次 & 2 次 \\
-07 & 44 & 49 & 9 / 0 & 10 / 0 & \code{[7]}（\code{0 -> 2}） & 44 次 & 22 次 \\
-08 & 40 & 37 & 5 / 0 & 6 / 0 & \code{[0, 33]}（\code{0 -> -1}） & 3 次 & 1 次 \\
-09 & 63 & 50 & 5 / 0 & 6 / 0 & \code{[1766210344, ...]}（溢出） & 5 次 & 6 次 \\
-10 & 36 & 32 & 7 / 0 & 6 / 0 & \code{[-2147483647, -2147483647]} & \textbf{8.6M 未中} & 43 次 \\
-11 & 64 & 558 & 13 / 0 & 16 / 0 & \code{[1073741984, 1073741825, 32]} & 24 次 & 22 次 \\
-12 & 80 & 94 & 35 / 0 & 42 / 0 & \code{[64, 193]}（\code{64 -> 128}） & 46 次 & 1,297 次 \\
-13 & 94 & 46 & 34 / 1 & 34 / 4 & \code{[6]}（\code{-1 -> 1500}） & 19 次 & 16 次 \\
-14 & 47 & 30 & 1 / 0 & 4 / 0 & \code{[1, 82497]}（\code{82500 -> 82501}） & 1 次 & 1 次 \\
-15 & 99 & 65 & 63 / 66 & 34 / 68 & \code{[32768]}（\code{1 -> 0}） & 2 次 & 1 次 \\
+01 & 11 & 7 & \code{[100]}（\code{0 -> 8}） & 235 次 & 123 次 \\
+02 & 16 & 7 & \code{[159, 159]}（\code{1 -> 0}） & 140 次 & 143 次 \\
+03 & 18 & 30 & \code{[0, -2147483648, ...]}（大 32 位） & 3 次 & 16 次 \\
+04 & 13 & 11 & \code{[2147483647]}（\code{0 -> 1}） & \textbf{66.23M 未中} & 3 次 \\
+05 & 12 & 6 & \code{[-2147483648]}（\code{MIN -> MAX}） & \textbf{58.62M 未中} & 61 次 \\
+06 & 13 & 10 & \code{[32]}（\code{20 -> 21}） & 4 次 & 2 次 \\
+07 & 13 & 8 & \code{[7]}（\code{0 -> 2}） & 44 次 & 22 次 \\
+08 & 13 & 10 & \code{[2, 4]}（\code{0 -> -1}） & 3 次 & 1 次 \\
+09 & 16 & 18 & \code{[-2147483640, ...]}（溢出） & 5 次 & 6 次 \\
+10 & 10 & 8 & \code{[0, 0]}（\code{0 -> 12}） & \textbf{51.01M 未中} & 43 次 \\
+11 & 17 & 45 & \code{[2147221497, 262152, MAX]} & 24 次 & 22 次 \\
+12 & 20 & 20 & \code{[256, 461]}（\code{256 -> 461}） & 46 次 & 1,297 次 \\
+13 & 22 & 17 & \code{[6]}（\code{-1 -> 1500}） & 19 次 & 16 次 \\
+14 & 16 & 6 & \code{[524288, 0]}（\code{1572864 -> 2097152}） & 1 次 & 1 次 \\
+15 & 18 & 11 & \code{[32768]}（\code{1 -> 0}） & 2 次 & 1 次 \\
 \midrule
-16 & 93 & 540 & 9 / 0 & 14 / 0 & \code{[-6.47e18, -5.64e18]}（64 位下溢） & 7 次 & 8 次 \\
-17 & 59 & 71 & 17 / 0 & 18 / 0 & \code{[0, 128, true]}（\code{false -> true}） & 65,372 次 & 45,093 次 \\
-18 & 167 & 109 & 54 / 30 & 54 / 32 & \code{[[1,1,1,1,1,0], 0]}（\code{5 -> -1}） & \textbf{2.86M 未中} & 194 次 \\
-19 & 384 & 237 & 91 / 106 & 67 / 71 & 4 元 \code{int[]}（中间一对未交换） & 2 次 & 3 次 \\
-20 & 70 & 56 & 2 / 0 & 5 / 0 & \code{[3, 24, 475713]}（多算 1 轮） & 1 次 & 1 次 \\
+16 & 27 & 48 & \code{[-9.20e18, -1.20e18]}（64 位下溢） & 7 次 & 8 次 \\
+17 & 16 & 10 & \code{[0, 128, true]}（\code{false -> true}） & 65,372 次 & 45,093 次 \\
+18 & 35 & 20 & \code{[[1,1,1,1,1,0], 0]}（\code{5 -> -1}） & \textbf{14.78M 未中} & 194 次 \\
+19 & 82 & 36 & 4 元 \code{int[]}（中间一对未交换） & 2 次 & 3 次 \\
+20 & 28 & 6 & \code{[963060, 699051, 768]}（多算 1 轮） & 1 次 & 1 次 \\
+\midrule
+21 & 126 & 1076 & 2 元逆序数组（首元未换位） & 2 次 & 1 次 \\
+22 & 115 & 400 & \code{[[-1], -1]}（同返 \code{0}，\code{a} 未清零） & \textbf{17.01M 未中} & 9 次 \\
+23 & 57 & 87 & \code{[[0,0,0,0,64]]}（同返 \code{2}，\code{a} 异） & \textbf{18.84M 未中} & 170 次 \\
+24 & 122 & 346 & 2 元 \code{[0, x]}（尾位未清零） & \textbf{18.86M 未中} & 34 次 \\
+25 & 118 & 452 & \code{[[], lo, lo]}（\code{0 -> -1}） & \textbf{14.82M 未中} & 70 次 \\
+26 & 23 & 11 & 5 元 \code{int[]}（逆向累加错） & 5 次 & 1 次 \\
+27 & 19 & 19 & 4 元 \code{int[]}（正向移位覆盖） & 5 次 & 1 次 \\
+28 & 45 & 166 & 5 元 \code{byte[]} 含 \code{122}（\code{'z'} 未转） & 44 次 & 26 次 \\
+29 & 67 & 130 & 5 元 \code{char[]}（仅替换首个） & \textbf{14.71M 未中} & 184 次 \\
+30 & 18 & 32 & 4 元双数组（同返 \code{4}，\code{b} 损坏） & 1 次 & 1 次 \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -558,13 +593,13 @@ Z3 实际调用 / 跳过次数 & \textbf{749} / \textbf{378} & — & — \\
 \subsection{结果分析}
 
 \textbf{1. 与随机测试的对比：}
-均匀随机测试累计运行 1.83 亿次仍漏检 4 例：\code{04D} 与 \code{05D} 触发概率仅为 $1/2^{32}$，\code{10D} 要求两参数相等且非正，\code{18D} 要求查找目标恰好落在数组末尾（采样 286 万次未命中）。边界偏置随机测试虽然靠优先抽样极值补检了这 4 例，但仍有两个根本局限：一是无法证明等价，在 20 个 E 用例上跑满 40,000\,ms 依然没有结论，而 JavaDiff 只用了 2,340\,ms 便全部证明等价；二是遇到非边界的普通数值条件时效率明显下降，如 \code{17D}（\code{code = 128}）仍需 45,093 次抽样。
+均匀随机测试累计运行 12.78 亿次仍漏检 9 例：除 \code{04D}、\code{05D}（单点触发概率 $1/2^{32}$）、\code{10D}（两参相等且非正）和 \code{18D}（目标位于末位）外，21--30 组数组用例中又有 5 例被漏检——\code{22D}（元素命中目标值）、\code{23D}（相邻元素相等）、\code{24D}（含零元素）、\code{25D}（上下界相等）与 \code{29D}（至少出现两次目标字符）。边界偏置随机测试虽然借极值采样补检了全部 30 例差异，但仍有两个根本局限：一是无法证明等价，在 30 个 E 用例上跑满 60,000\,ms 依然没有结论，而 JavaDiff 只用 3,053\,ms 便全部证明等价；二是遇到非极值常量或多条件组合时采样量明显上升，如 \code{17D} 需 45,093 次、\code{12D} 需 1,297 次、\code{18D}/\code{29D}/\code{23D} 需 170--194 次。
 
-\textbf{2. 规模压缩、常量跳过与耗时分析：}
-40 对样例累计产生 546 种路径组合，工具仅用 40 次差异查询（749 次实际 Z3 调用、127 次状态合并、6 次循环摘要）就完成了全部判定。常量条件跳过共省去 \textbf{378 次} Z3 调用（减少 33.5\%），在循环与数组用例 \code{15D}/\code{15E} 与 \code{19D}/\code{19E} 中减少了一半以上。百万次计数循环 \code{20E} 经循环摘要后仅耗时 56\,ms；耗时最长的两个等价用例是 \code{11E}（558\,ms）和 \code{16E}（540\,ms），二者分支很少，但证明多参数位向量加减溢出的等价关系需要更深层的位级推理。
+\textbf{2. 数组求解策略对比与耗时分析：}
+24 对数组用例的对比实验体现了两阶段策略的互补性：纯数组理论通过 21/24（总计 9.93\,s，\code{21E}、\code{25E}、\code{29E} 超时），但在只读和多数组用例 \code{18E}（26\,ms）、\code{30E}（33\,ms）上比长度枚举更快；长度枚举通过 24/24（总计 2.36\,s），在复杂数组修改上提速显著（\code{29E} 21\,ms、\code{25E} 327\,ms、\code{21E} 972\,ms）；两阶段策略兼顾两者优势，全部 24 对均通过（3.68\,s），简单用例在第一阶段直接结束，复杂修改超时后自动转入第二阶段完成。全部 60 对样例共跳过 \textbf{3,357 次}冗余 Z3 求解（减少 53.1\%），最大单例耗时 1,076\,ms（\code{21E}，长度 $\le 4$ 排序等价）。
 
 \textbf{3. 自动化测试与回归验证：}
-全部 \textbf{85 项自动化测试}均通过，覆盖整数边界、溢出、64 位长整型、短整型转换、一维数组与输入数组就地修改、含数组参数的 \code{void} 入口方法、除零与越界保护、内置纯函数、\code{.jar} 类路径、独立参数范围、多反例生成以及回放超时自动恢复。对全部 20 个差异样例，测试程序在移除旧版代码与分析工具依赖的独立目录中，逐一验证了生成的 JUnit 测试“在新版上失败 $\to$ 恢复旧逻辑后直接通过”。
+全部 \textbf{107 项自动化测试}均通过，覆盖整数边界、溢出、64 位长整型、短整型转换、一维数组与 \code{void} 入口方法、多数组参数、跨循环数组引用切换、除零与越界保护、内置纯函数、\code{.jar} 类路径、独立参数范围、多反例生成以及回放超时自动恢复。对全部 30 个差异样例，测试程序在移除旧版代码与分析工具依赖的独立目录中，逐一验证了生成的 JUnit 测试“在新版上失败 $\to$ 恢复旧逻辑后直接通过”。
 
 % ============================================================
 \section{局限性与展望}
@@ -595,12 +630,12 @@ JavaDiff 目前主要面向数值计算与一维数组逻辑，后续可从三�
 \section{总结}
 % ============================================================
 
-本项目设计并实现了 Java 语义差异检测与回归测试生成工具 \textbf{JavaDiff}。工具直接分析字节码，支持多基础类型与一维数组，结合状态合并、常量条件跳过、计数循环摘要、覆盖校验与常驻子 JVM 隔离回放，既能精准定位稀疏边界与溢出反例并生成独立 JUnit 5 测试，也能在给定范围内证明等价。85 项自动化测试与 40 对对比评测结果表明，工具检出与证明准确率达 100\%，全部 40 对总耗时仅 3.93\,s，不到两类随机测试总耗时的十分之一。
+本项目设计并实现了 Java 语义差异检测与回归测试生成工具 \textbf{JavaDiff}。工具直接分析字节码，支持多基础类型与一维数组，结合状态合并、常量条件跳过、计数循环摘要、数组理论与长度枚举两阶段求解、覆盖校验及常驻子 JVM 隔离回放，既能精准定位稀疏边界、溢出与数组反例并生成独立 JUnit 5 测试，也能在给定范围内证明等价。107 项自动化测试与 60 对对比评测结果表明，工具检出与证明准确率达 100\%，全部 60 对总耗时仅 4.18\,s，约为边界随机测试的 1/14、均匀随机测试的 1/19。
 
 % ============================================================
 \begin{thebibliography}{9}
-\footnotesize\raggedright
-\setlength{\itemsep}{1.5pt}
+\scriptsize\raggedright
+\setlength{\itemsep}{0.6pt}
 \bibitem{pku-sa} 北京大学《软件分析技术》课程讲义，2026. \url{https://xiongyingfei.github.io/SA_new/2026/lectures.html}
 \bibitem{jvms21} Lindholm T, Yellin F, Bracha G, Buckley A, Smith D. \emph{The Java Virtual Machine Specification}, Chapter 6. \url{https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-6.html}
 \bibitem{smtlib} Barrett C, Fontaine P, Tinelli C. \emph{The SMT-LIB Standard: Theories of Fixed-Size Bit-Vectors and Arrays}. \url{https://smt-lib.org/theories.shtml}

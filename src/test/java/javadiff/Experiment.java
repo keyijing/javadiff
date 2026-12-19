@@ -8,6 +8,7 @@ import java.lang.reflect.Array;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.SplittableRandom;
 import java.util.concurrent.TimeUnit;
@@ -26,7 +27,7 @@ public final class Experiment {
     record Case(String id, Spec spec, ValueType.Signature sig, Result.Status expected, String oracle) {
         static Case parse(String line) {
             String[] c = line.split(",", -1);
-            ValueType.Signature sig = ValueType.parseDescriptor(c[3], false);
+            ValueType.Signature sig = ValueType.parseDescriptor(c[3], true);
             long lo = Long.parseLong(c[4]);
             long hi = Long.parseLong(c[5]);
             int maxArr = Integer.parseInt(c[6]);
@@ -58,17 +59,29 @@ public final class Experiment {
     private MethodHandle method(String selector) throws ReflectiveOperationException {
         String[] p = selector.split("#");
         Class<?>[] params = sig.params().stream().map(t -> t.javaClass).toArray(Class<?>[]::new);
+        Class<?> retClass = sig.isVoid() ? void.class : sig.ret().javaClass;
         return MethodHandles.publicLookup()
-                .findStatic(Class.forName(p[0]), p[1], MethodType.methodType(sig.ret().javaClass, params))
+                .findStatic(Class.forName(p[0]), p[1], MethodType.methodType(retClass, params))
                 .asSpreader(Object[].class, params.length);
     }
 
     private boolean differs(Object[] args) throws Throwable {
         Object[] a1 = cloneArgs(args);
         Object[] a2 = cloneArgs(args);
-        Object v1 = oldMethod.invoke(a1);
-        Object v2 = newMethod.invoke(a2);
-        return !sig.ret().valuesEqual(v1, v2);
+        if (sig.isVoid()) {
+            oldMethod.invoke(a1);
+            newMethod.invoke(a2);
+        } else {
+            Object v1 = oldMethod.invoke(a1);
+            Object v2 = newMethod.invoke(a2);
+            if (!sig.ret().valuesEqual(v1, v2)) return true;
+        }
+        List<ValueType> types = sig.params();
+        for (int i = 0; i < types.size(); i++) {
+            ValueType t = types.get(i);
+            if (t.isArray() && !t.valuesEqual(a1[i], a2[i])) return true;
+        }
+        return false;
     }
 
     private Object[] cloneArgs(Object[] args) {
@@ -180,7 +193,19 @@ public final class Experiment {
                 .collect(Collectors.joining(","));
     }
 
+    private static String formatOutcome(String retVal, List<Result.ArrayDiff> diffs, boolean oldSide) {
+        if (diffs == null || diffs.isEmpty()) return retVal;
+        String arrPart = diffs.stream()
+                .map(d -> "arg[" + d.paramIndex() + "]=" + (oldSide ? d.oldValue() : d.newValue()))
+                .collect(Collectors.joining("; "));
+        return "void".equals(retVal) ? arrPart : retVal + "; " + arrPart;
+    }
+
     public static void main(String[] args) throws Throwable {
+        if (args.length > 0 && args[0].equals("--ablation")) {
+            runArrayAblation();
+            return;
+        }
         Files.createDirectories(OUTPUT);
         List<Case> all = cases();
         // Warm up Z3 native library, JIT compiler, and the persistent child replay worker before timing.
@@ -215,9 +240,33 @@ public final class Experiment {
                             concrete[i] = pTypes.get(i).parseValue(w.input().get(i));
                         }
                         Object[] actual = Replay.run(r.comparison(), c.sig, concrete, BUDGET_MS);
-                        ValueType ret = c.sig.ret();
-                        assertTrue(ret.valuesEqual(ret.parseValue(w.oldValue()), actual[0]));
-                        assertTrue(ret.valuesEqual(ret.parseValue(w.newValue()), actual[1]));
+                        boolean anyDiff = false;
+                        if (!c.sig.isVoid()) {
+                            ValueType ret = c.sig.ret();
+                            assertTrue(ret.valuesEqual(ret.parseValue(w.oldValue()), actual[0]));
+                            assertTrue(ret.valuesEqual(ret.parseValue(w.newValue()), actual[1]));
+                            if (!ret.valuesEqual(actual[0], actual[1])) anyDiff = true;
+                        }
+                        var recordedDiffs = new HashMap<Integer, Result.ArrayDiff>();
+                        if (w.arrayDiffs() != null) {
+                            for (var d : w.arrayDiffs()) recordedDiffs.put(d.paramIndex(), d);
+                        }
+                        int slot = 2;
+                        for (int i = 0; i < pTypes.size(); i++) {
+                            ValueType pt = pTypes.get(i);
+                            if (!pt.isArray()) continue;
+                            Object actOld = actual[slot++];
+                            Object actNew = actual[slot++];
+                            boolean arrDiffers = !pt.valuesEqual(actOld, actNew);
+                            if (arrDiffers) anyDiff = true;
+                            var rec = recordedDiffs.get(i);
+                            assertEquals(arrDiffers, rec != null, "arrayDiff mismatch at param " + i);
+                            if (rec != null) {
+                                assertTrue(pt.valuesEqual(pt.parseValue(rec.oldValue()), actOld));
+                                assertTrue(pt.valuesEqual(pt.parseValue(rec.newValue()), actNew));
+                            }
+                        }
+                        assertTrue(anyDiff, "replayed counterexample must differ in return or input array");
                         replayed = "PASS";
                         regression = "FAIL";
                         verifyGenerated(out, r);
@@ -233,10 +282,12 @@ public final class Experiment {
                 }
                 if (!issue.isEmpty()) failures++;
                 String inputStr = w == null ? "" : String.join("; ", w.input());
+                String oldOut = w == null ? "" : formatOutcome(w.oldValue(), w.arrayDiffs(), true);
+                String newOut = w == null ? "" : formatOutcome(w.newValue(), w.arrayDiffs(), false);
                 String row = csv(c.id, c.sig.descriptor(), c.expected, truth, r.status(), s.elapsedMs,
                         s.oldPaths, s.newPaths, s.pairs, s.diffQueries, s.solverCalls, s.skippedSolverCalls,
                         s.merges, s.loopSummaries, s.calls, s.candidates, s.confirmed,
-                        inputStr, w == null ? "" : w.oldValue(), w == null ? "" : w.newValue(),
+                        inputStr, oldOut, newOut,
                         replayed, regression,
                         uniform.result, uniform.samples, uniform.ms,
                         biased.result, biased.samples, biased.ms,
@@ -248,5 +299,33 @@ public final class Experiment {
         }
         System.out.println(csv + " | failures=" + failures);
         assertEquals(0, failures, "see issue column");
+    }
+
+    private static void runArrayAblation() throws Throwable {
+        List<Case> all = cases();
+        new Analysis(all.get(0).spec).run();
+        new Analysis(all.get(1).spec).run();
+        System.out.println("id,sig,maxLen,expected,abvStatus,abvMs,abvCalls,blastStatus,blastMs,blastCalls,autoStatus,autoMs,autoCalls");
+        int abvOk = 0, blastOk = 0, autoOk = 0;
+        long abvMs = 0, blastMs = 0, autoMs = 0;
+        for (Case c : all) {
+            if (!c.sig.hasArrayParam()) continue;
+            Result rAbv = new Analysis(c.spec, Analysis.ArrayMode.ARRAY_THEORY).run();
+            Result rBlast = new Analysis(c.spec, Analysis.ArrayMode.ARRAY_BLASTING).run();
+            Result rAuto = new Analysis(c.spec, Analysis.ArrayMode.AUTO).run();
+            if (rAbv.status() == c.expected) abvOk++;
+            if (rBlast.status() == c.expected) blastOk++;
+            if (rAuto.status() == c.expected) autoOk++;
+            abvMs += rAbv.stats().elapsedMs;
+            blastMs += rBlast.stats().elapsedMs;
+            autoMs += rAuto.stats().elapsedMs;
+            System.out.println(csv(c.id, c.sig.descriptor(), c.spec.maxArrayLen(), c.expected,
+                    rAbv.status(), rAbv.stats().elapsedMs, rAbv.stats().solverCalls,
+                    rBlast.status(), rBlast.stats().elapsedMs, rBlast.stats().solverCalls,
+                    rAuto.status(), rAuto.stats().elapsedMs, rAuto.stats().solverCalls));
+        }
+        System.out.println("SUMMARY(24 array pairs): QF_ABV=" + abvOk + "/24 (" + abvMs + "ms)"
+                + " | BLAST=" + blastOk + "/24 (" + blastMs + "ms)"
+                + " | AUTO=" + autoOk + "/24 (" + autoMs + "ms)");
     }
 }

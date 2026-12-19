@@ -312,4 +312,49 @@ class ExtensionTest {
         assertTrue(w.oldTrace().stream().anyMatch(t -> t.contains("LOOKUPSWITCH case 20")));
         verifyGenerated(dir, r);
     }
+
+    @Test void flatPointsToMapAcrossLoop(@TempDir Path dir) throws Exception {
+        var eqSpec = new Spec(CLASSES.toString(), CLASSES.toString(), F + "loopPointerSwitchOld", F + "loopPointerSwitchEq",
+                null, -1, 0, 63, null, 5000, 32, 2, 1, false, false);
+        assertEquals(EQUIVALENT_IN_DOMAIN, new Analysis(eqSpec, Analysis.ArrayMode.ARRAY_THEORY).run().status());
+        assertEquals(EQUIVALENT_IN_DOMAIN, new Analysis(eqSpec, Analysis.ArrayMode.ARRAY_BLASTING).run().status());
+        assertEquals(EQUIVALENT_IN_DOMAIN, new Analysis(eqSpec, Analysis.ArrayMode.AUTO).run().status());
+
+        Path bugOut = dir.resolve("ptr-bug");
+        assertEquals(1, Main.run("--classes", CLASSES.toString(),
+                "--old", F + "loopPointerSwitchOld", "--new", F + "loopPointerSwitchBug",
+                "--max-array-len", "2", "--out", bugOut.toString()));
+        var bugRes = read(bugOut);
+        assertEquals(DIFFERENT, bugRes.status());
+        verifyGenerated(bugOut, bugRes);
+    }
+
+    @Test void arrayTheoryAndArrayBlastingModes() {
+        // Length tuple enumeration is complete and sorted by non-decreasing total length
+        var tuples = Analysis.enumerateLengthTuples(2, 2);
+        assertEquals(9, tuples.size());
+        int prevSum = -1;
+        for (int[] t : tuples) {
+            int sum = t[0] + t[1];
+            assertTrue(sum >= prevSum);
+            prevSum = sum;
+        }
+        assertArrayEquals(new int[]{0, 0}, tuples.get(0));
+        assertArrayEquals(new int[]{2, 2}, tuples.get(tuples.size() - 1));
+
+        // Pure QF_ABV, pure QF_BV Array Blasting, and two-stage AUTO agree across single-array and multi-array cases
+        var swapEq = new Spec(DEMO.toString(), DEMO.toString(),
+                "demo.ArrayMutationCases#swapPrefix", "demo.ArrayMutationCases#swapPrefixXor",
+                "([I[I)I", -1, Integer.MIN_VALUE, Integer.MAX_VALUE, null, 5000, 32, 3, 1, false, false);
+        for (var mode : Analysis.ArrayMode.values()) {
+            assertEquals(EQUIVALENT_IN_DOMAIN, new Analysis(swapEq, mode).run().status(), "mode=" + mode);
+        }
+
+        // Array Blasting & two-stage AUTO even prove insertionSort == bubbleSort at maxArrayLen=4
+        var sort4 = new Spec(DEMO.toString(), DEMO.toString(),
+                "demo.ArrayMutationCases#insertionSort", "demo.ArrayMutationCases#bubbleSort",
+                "([I)V", -1, Integer.MIN_VALUE, Integer.MAX_VALUE, null, 5000, 32, 4, 1, false, false);
+        assertEquals(EQUIVALENT_IN_DOMAIN, new Analysis(sort4, Analysis.ArrayMode.ARRAY_BLASTING).run().status());
+        assertEquals(EQUIVALENT_IN_DOMAIN, new Analysis(sort4, Analysis.ArrayMode.AUTO).run().status());
+    }
 }

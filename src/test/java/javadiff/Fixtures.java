@@ -237,6 +237,36 @@ public class Fixtures {
     public static int partialSafeDivA(int x) { return x < 0 ? 1 : 100 / x; }
     public static int partialSafeDivB(int x) { return x < 0 ? 2 : 100 / x; }
 
+    // Flat points-to map test: toggles pointer p between a and b across 6 loop iterations.
+    public static void loopPointerSwitchOld(int[] a, int[] b, int mask) {
+        if (a.length == 0 || b.length == 0) return;
+        int[] p = a;
+        for (int i = 0; i < 6; i++) {
+            if (((mask >> i) & 1) != 0) {
+                p = (p == a) ? b : a;
+            }
+        }
+        p[0] = 7;
+    }
+
+    public static void loopPointerSwitchEq(int[] a, int[] b, int mask) {
+        if (a.length == 0 || b.length == 0) return;
+        if ((Integer.bitCount(mask & 63) & 1) == 0) {
+            a[0] = 7;
+        } else {
+            b[0] = 7;
+        }
+    }
+
+    public static void loopPointerSwitchBug(int[] a, int[] b, int mask) {
+        if (a.length == 0 || b.length == 0) return;
+        if ((Integer.bitCount(mask & 31) & 1) == 0) {
+            a[0] = 7;
+        } else {
+            b[0] = 7;
+        }
+    }
+
     static class PrivateClass {
         public static int identity(int x) { return x; }
     }

@@ -2,6 +2,7 @@ package javadiff;
 
 import com.microsoft.z3.ArrayExpr;
 import com.microsoft.z3.BitVecExpr;
+import com.microsoft.z3.BitVecNum;
 import com.microsoft.z3.BitVecSort;
 import com.microsoft.z3.BoolExpr;
 import com.microsoft.z3.Context;
@@ -15,22 +16,48 @@ import static org.objectweb.asm.Opcodes.*;
 
 /**
  * Forward symbolic execution over JVM bytecode supporting 32/64-bit bit-vectors,
- * 1D primitive arrays via QF_ABV symbolic heap, topological state merging,
- * constant-condition pruning, counting loop summaries, and path-level degradation.
+ * flat path-sensitive points-to maps for 1D primitive arrays (both pure QF_ABV array theory
+ * and fixed-length QF_BV array blasting), topological state merging, constant-condition pruning,
+ * counting loop summaries, and path-level degradation.
  */
 final class SymbolicExecutor {
+    static final int NULL_ID = -1;
+    private static final int MAX_BLAST_ALLOC = 64;
+
     sealed interface Val {
         record Bits(BitVecExpr expr) implements Val {
             @Override public boolean isWide() { return expr.getSortSize() == 64; }
         }
-        record Ref(int id) implements Val {}
-        record RefChoice(BoolExpr guard, Val yes, Val no) implements Val {}
-        enum Null implements Val { INSTANCE }
+        record Ptr(Map<Integer, BoolExpr> targets) implements Val {
+            static Ptr of(Context ctx, int id) { return new Ptr(Map.of(id, ctx.mkTrue())); }
+            static Ptr nullPtr(Context ctx) { return new Ptr(Map.of(NULL_ID, ctx.mkTrue())); }
+
+            int singleId() {
+                if (targets.size() == 1) {
+                    var e = targets.entrySet().iterator().next();
+                    if (e.getKey() != NULL_ID && e.getValue().isTrue()) return e.getKey();
+                }
+                throw new IllegalStateException("expected definite array reference: " + targets);
+            }
+        }
 
         default boolean isWide() { return false; }
     }
 
-    record Arr(ValueType type, ArrayExpr<BitVecSort, BitVecSort> elems, BitVecExpr len) {}
+    sealed interface Arr {
+        ValueType type();
+        BitVecExpr len(Context ctx);
+
+        /** Pure SMT array theory (QF_ABV) representation. */
+        record Symbolic(ValueType type, ArrayExpr<BitVecSort, BitVecSort> elems, BitVecExpr len) implements Arr {
+            @Override public BitVecExpr len(Context ctx) { return len; }
+        }
+
+        /** Scalarized fixed-length array (QF_BV array blasting) representation. */
+        record Fixed(ValueType type, List<BitVecExpr> elems) implements Arr {
+            @Override public BitVecExpr len(Context ctx) { return ctx.mkBV(elems.size(), 32); }
+        }
+    }
 
     record ReturnPath(BoolExpr condition, Val value, Map<Integer, Arr> heap, Trace trace) {}
 
@@ -68,15 +95,17 @@ final class SymbolicExecutor {
     private final Runnable checkTime;
     private final Result.Stats stats;
     private final int maxPaths, maxUnroll;
+    private final boolean blastFixedArrays;
     private final Set<String> incomplete = new LinkedHashSet<>();
     private record MethodKey(String classpath, String owner, String name, String desc) {}
     private final Map<MethodKey, Target> helpers = new HashMap<>();
     private final Map<String, Integer> allocSiteIds = new HashMap<>();
     private int nextAllocId;
     private int steps;
+    private boolean usedSymbolicArray;
 
     SymbolicExecutor(Context ctx, Predicate<BoolExpr> solverCheck, Runnable checkTime,
-                     Result.Stats stats, int maxPaths, int maxUnroll, int initialAllocId) {
+                     Result.Stats stats, int maxPaths, int maxUnroll, int initialAllocId, boolean blastFixedArrays) {
         this.ctx = ctx;
         this.solverCheck = solverCheck;
         this.checkTime = checkTime;
@@ -84,6 +113,11 @@ final class SymbolicExecutor {
         this.maxPaths = maxPaths;
         this.maxUnroll = maxUnroll;
         this.nextAllocId = initialAllocId;
+        this.blastFixedArrays = blastFixedArrays;
+    }
+
+    boolean usedSymbolicArray() {
+        return usedSymbolicArray;
     }
 
     String limitReason() {
@@ -105,7 +139,8 @@ final class SymbolicExecutor {
     }
 
     private BitVecExpr selectBits(BoolExpr guard, BitVecExpr yes, BitVecExpr no) {
-        if (yes.equals(no)) return yes;
+        if (guard.isTrue() || yes.equals(no)) return yes;
+        if (guard.isFalse()) return no;
         // Keep a common accumulator outside the ITE: if (c) x += d becomes x + ite(c, d, 0).
         if (yes.isBVAdd() && yes.getNumArgs() == 2 && yes.getArgs()[0].equals(no)) {
             return conditionalAdd(no, (BitVecExpr) yes.getArgs()[1], guard);
@@ -129,10 +164,66 @@ final class SymbolicExecutor {
             }
             return new Val.Bits(selectBits(guard, a.expr(), b.expr()));
         }
-        return new Val.RefChoice(guard, yes, no);
+        if (yes instanceof Val.Ptr a && no instanceof Val.Ptr b) {
+            return mergePtr(guard, a, b);
+        }
+        return null;
+    }
+
+    /** Merges two flat path-sensitive points-to maps without nested choice trees. */
+    private Val.Ptr mergePtr(BoolExpr guard, Val.Ptr a, Val.Ptr b) {
+        if (a.equals(b)) return a;
+        var merged = new LinkedHashMap<Integer, BoolExpr>();
+        BoolExpr notGuard = ctx.mkNot(guard);
+        for (var e : a.targets.entrySet()) {
+            int id = e.getKey();
+            BoolExpr ga = e.getValue();
+            BoolExpr gb = b.targets.get(id);
+            BoolExpr g = gb == null ? ctx.mkAnd(guard, ga) : (BoolExpr) ctx.mkITE(guard, ga, gb);
+            BoolExpr s = (BoolExpr) g.simplify();
+            if (!s.isFalse()) merged.put(id, s);
+        }
+        for (var e : b.targets.entrySet()) {
+            int id = e.getKey();
+            if (a.targets.containsKey(id)) continue;
+            BoolExpr s = (BoolExpr) ctx.mkAnd(notGuard, e.getValue()).simplify();
+            if (!s.isFalse()) merged.put(id, s);
+        }
+        return new Val.Ptr(Collections.unmodifiableMap(merged));
     }
 
     @SuppressWarnings("unchecked")
+    Arr.Symbolic toSymbolic(Arr arr) {
+        usedSymbolicArray = true;
+        if (arr instanceof Arr.Symbolic s) return s;
+        var f = (Arr.Fixed) arr;
+        ArrayExpr<BitVecSort, BitVecSort> a = (ArrayExpr<BitVecSort, BitVecSort>)
+                ctx.mkConstArray(ctx.mkBitVecSort(32), ctx.mkBV(0, f.type.bits));
+        for (int i = 0; i < f.elems.size(); i++) {
+            a = ctx.mkStore(a, ctx.mkBV(i, 32), f.elems.get(i));
+        }
+        return new Arr.Symbolic(f.type, a, ctx.mkBV(f.elems.size(), 32));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Arr mergeArr(BoolExpr guard, Arr a, Arr b) {
+        if (guard.isTrue() || a.equals(b)) return a;
+        if (guard.isFalse()) return b;
+        if (a instanceof Arr.Fixed fa && b instanceof Arr.Fixed fb && fa.elems.size() == fb.elems.size()) {
+            int n = fa.elems.size();
+            var merged = new ArrayList<BitVecExpr>(n);
+            for (int i = 0; i < n; i++) {
+                merged.add(selectBits(guard, fa.elems.get(i), fb.elems.get(i)));
+            }
+            return new Arr.Fixed(fa.type, List.copyOf(merged));
+        }
+        Arr.Symbolic sa = toSymbolic(a);
+        Arr.Symbolic sb = toSymbolic(b);
+        var elems = sa.elems.equals(sb.elems) ? sa.elems
+                : (ArrayExpr<BitVecSort, BitVecSort>) ctx.mkITE(guard, sa.elems, sb.elems);
+        return new Arr.Symbolic(sa.type, elems, selectBits(guard, sa.len, sb.len));
+    }
+
     private Map<Integer, Arr> mergeHeaps(BoolExpr guard, Map<Integer, Arr> a, Map<Integer, Arr> b) {
         if (a.isEmpty() && b.isEmpty()) return a;
         var merged = new LinkedHashMap<Integer, Arr>();
@@ -140,14 +231,7 @@ final class SymbolicExecutor {
             int id = e.getKey();
             Arr aa = e.getValue();
             Arr bb = b.get(id);
-            if (bb == null || aa.equals(bb)) {
-                merged.put(id, aa);
-            } else {
-                var elems = aa.elems.equals(bb.elems) ? aa.elems
-                        : (ArrayExpr<BitVecSort, BitVecSort>) ctx.mkITE(guard, aa.elems, bb.elems);
-                var len = selectBits(guard, aa.len, bb.len);
-                merged.put(id, new Arr(aa.type, elems, len));
-            }
+            merged.put(id, bb == null || aa.equals(bb) ? aa : mergeArr(guard, aa, bb));
         }
         for (var e : b.entrySet()) {
             merged.putIfAbsent(e.getKey(), e.getValue());
@@ -183,57 +267,118 @@ final class SymbolicExecutor {
         return true;
     }
 
-    private BoolExpr isNullExpr(Val ref) {
-        if (ref == Val.Null.INSTANCE) return ctx.mkTrue();
-        if (ref instanceof Val.Ref) return ctx.mkFalse();
-        if (ref instanceof Val.RefChoice c) {
-            return (BoolExpr) ctx.mkITE(c.guard, isNullExpr(c.yes), isNullExpr(c.no)).simplify();
+    BoolExpr isNullExpr(Val ref) {
+        if (ref instanceof Val.Ptr p) {
+            return p.targets.getOrDefault(NULL_ID, ctx.mkFalse());
         }
         throw new Incomplete("expected array reference");
     }
 
     private BoolExpr refEq(Val a, Val b) {
-        if (a.equals(b)) return ctx.mkTrue();
-        if (a instanceof Val.RefChoice c) {
-            return (BoolExpr) ctx.mkITE(c.guard, refEq(c.yes, b), refEq(c.no, b)).simplify();
+        if (!(a instanceof Val.Ptr pa) || !(b instanceof Val.Ptr pb)) {
+            throw new Incomplete("expected array reference");
         }
-        if (b instanceof Val.RefChoice c) {
-            return (BoolExpr) ctx.mkITE(c.guard, refEq(a, c.yes), refEq(a, c.no)).simplify();
+        if (pa.targets.size() == 1 && pb.targets.size() == 1) {
+            var ea = pa.targets.entrySet().iterator().next();
+            var eb = pb.targets.entrySet().iterator().next();
+            if (ea.getValue().isTrue() && eb.getValue().isTrue()) {
+                return ea.getKey().equals(eb.getKey()) ? ctx.mkTrue() : ctx.mkFalse();
+            }
         }
-        return ctx.mkFalse();
+        var disjuncts = new ArrayList<BoolExpr>();
+        for (var e : pa.targets.entrySet()) {
+            BoolExpr gb = pb.targets.get(e.getKey());
+            if (gb != null) {
+                BoolExpr both = (BoolExpr) ctx.mkAnd(e.getValue(), gb).simplify();
+                if (!both.isFalse()) disjuncts.add(both);
+            }
+        }
+        if (disjuncts.isEmpty()) return ctx.mkFalse();
+        if (disjuncts.size() == 1) return disjuncts.get(0);
+        return (BoolExpr) ctx.mkOr(disjuncts.toArray(BoolExpr[]::new)).simplify();
     }
 
-    @SuppressWarnings("unchecked")
     Arr resolveArr(Val ref, Map<Integer, Arr> heap) {
-        if (ref instanceof Val.Ref r) {
-            return Objects.requireNonNull(heap.get(r.id), "missing heap array " + r.id);
+        if (!(ref instanceof Val.Ptr ptr)) throw new Incomplete("null or non-array dereference");
+        var nonNull = new ArrayList<Map.Entry<Integer, BoolExpr>>(ptr.targets.size());
+        for (var e : ptr.targets.entrySet()) {
+            if (e.getKey() != NULL_ID) nonNull.add(e);
         }
-        if (ref instanceof Val.RefChoice c) {
-            if (c.yes == Val.Null.INSTANCE) return resolveArr(c.no, heap);
-            if (c.no == Val.Null.INSTANCE) return resolveArr(c.yes, heap);
-            Arr y = resolveArr(c.yes, heap);
-            Arr n = resolveArr(c.no, heap);
-            var elems = y.elems.equals(n.elems) ? y.elems
-                    : (ArrayExpr<BitVecSort, BitVecSort>) ctx.mkITE(c.guard, y.elems, n.elems);
-            return new Arr(y.type, elems, selectBits(c.guard, y.len, n.len));
+        if (nonNull.isEmpty()) throw new Incomplete("null or non-array dereference");
+        int last = nonNull.size() - 1;
+        Arr acc = Objects.requireNonNull(heap.get(nonNull.get(last).getKey()), "missing heap array");
+        for (int i = last - 1; i >= 0; i--) {
+            var e = nonNull.get(i);
+            Arr cur = Objects.requireNonNull(heap.get(e.getKey()), "missing heap array " + e.getKey());
+            acc = mergeArr(e.getValue(), cur, acc);
         }
-        throw new Incomplete("null or non-array dereference");
+        return acc;
+    }
+
+    private BitVecExpr selectElem(Arr arr, BitVecExpr idx) {
+        if (arr instanceof Arr.Fixed f) {
+            int n = f.elems.size();
+            if (n == 0) return ctx.mkBV(0, f.type.bits);
+            BitVecExpr sIdx = (BitVecExpr) idx.simplify();
+            if (sIdx instanceof BitVecNum num) {
+                long pos = num.getBigInteger().longValue();
+                if (pos >= 0 && pos < n) return f.elems.get((int) pos);
+            }
+            BitVecExpr res = f.elems.get(n - 1);
+            for (int i = n - 2; i >= 0; i--) {
+                BoolExpr eq = (BoolExpr) ctx.mkEq(sIdx, ctx.mkBV(i, 32)).simplify();
+                res = selectBits(eq, f.elems.get(i), res);
+            }
+            return res;
+        }
+        return (BitVecExpr) ctx.mkSelect(((Arr.Symbolic) arr).elems, idx);
     }
 
     @SuppressWarnings("unchecked")
-    private void storeArr(Val ref, Map<Integer, Arr> heap, BitVecExpr idx, BitVecExpr elem, BoolExpr guard) {
-        if (ref instanceof Val.Ref r) {
-            Arr cur = heap.get(r.id);
-            BitVecExpr narrowed = narrowForStore(cur.type, elem);
-            ArrayExpr<BitVecSort, BitVecSort> updated = ctx.mkStore(cur.elems, idx, narrowed);
-            ArrayExpr<BitVecSort, BitVecSort> next = guard.isTrue() ? updated
-                    : (ArrayExpr<BitVecSort, BitVecSort>) ctx.mkITE(guard, updated, cur.elems);
-            heap.put(r.id, new Arr(cur.type, next, cur.len));
-        } else if (ref instanceof Val.RefChoice c) {
-            storeArr(c.yes, heap, idx, elem, (BoolExpr) ctx.mkAnd(guard, c.guard).simplify());
-            storeArr(c.no, heap, idx, elem, (BoolExpr) ctx.mkAnd(guard, ctx.mkNot(c.guard)).simplify());
-        } else if (ref != Val.Null.INSTANCE) {
-            throw new Incomplete("expected array reference for store");
+    private Arr updateArr(Arr cur, BitVecExpr idx, BitVecExpr elem, BoolExpr guard) {
+        BitVecExpr narrowed = narrowForStore(cur.type(), elem);
+        if (cur instanceof Arr.Fixed f) {
+            int n = f.elems.size();
+            if (n == 0) return f;
+            BitVecExpr sIdx = (BitVecExpr) idx.simplify();
+            if (sIdx instanceof BitVecNum num) {
+                long pos = num.getBigInteger().longValue();
+                if (pos < 0 || pos >= n) return f;
+                var next = new ArrayList<BitVecExpr>(f.elems);
+                int slot = (int) pos;
+                next.set(slot, guard.isTrue() ? narrowed : selectBits(guard, narrowed, f.elems.get(slot)));
+                return new Arr.Fixed(f.type, List.copyOf(next));
+            }
+            var next = new ArrayList<BitVecExpr>(n);
+            for (int i = 0; i < n; i++) {
+                BoolExpr eq = (BoolExpr) ctx.mkEq(sIdx, ctx.mkBV(i, 32)).simplify();
+                BoolExpr hit = guard.isTrue() ? eq : (BoolExpr) ctx.mkAnd(guard, eq).simplify();
+                next.add(selectBits(hit, narrowed, f.elems.get(i)));
+            }
+            return new Arr.Fixed(f.type, List.copyOf(next));
+        }
+        Arr.Symbolic s = (Arr.Symbolic) cur;
+        ArrayExpr<BitVecSort, BitVecSort> updated = ctx.mkStore(s.elems, idx, narrowed);
+        ArrayExpr<BitVecSort, BitVecSort> next = guard.isTrue() ? updated
+                : (ArrayExpr<BitVecSort, BitVecSort>) ctx.mkITE(guard, updated, s.elems);
+        return new Arr.Symbolic(s.type, next, s.len);
+    }
+
+    private void storeArr(Val ref, Map<Integer, Arr> heap, BitVecExpr idx, BitVecExpr elem) {
+        if (!(ref instanceof Val.Ptr ptr)) throw new Incomplete("expected array reference for store");
+        var nonNull = new ArrayList<Map.Entry<Integer, BoolExpr>>(ptr.targets.size());
+        for (var e : ptr.targets.entrySet()) {
+            if (e.getKey() != NULL_ID) nonNull.add(e);
+        }
+        if (nonNull.isEmpty()) throw new Incomplete("null dereference for store");
+        if (nonNull.size() == 1) {
+            int id = nonNull.get(0).getKey();
+            heap.put(id, updateArr(heap.get(id), idx, elem, ctx.mkTrue()));
+            return;
+        }
+        for (var e : nonNull) {
+            int id = e.getKey();
+            heap.put(id, updateArr(heap.get(id), idx, elem, e.getValue()));
         }
     }
 
@@ -337,7 +482,7 @@ final class SymbolicExecutor {
             int next = pc + 1;
             switch (op) {
                 case -1, NOP -> {} // labels and line numbers
-                case ACONST_NULL -> f.push(Val.Null.INSTANCE);
+                case ACONST_NULL -> f.push(Val.Ptr.nullPtr(ctx));
                 case ICONST_M1, ICONST_0, ICONST_1, ICONST_2, ICONST_3, ICONST_4, ICONST_5 ->
                         f.pushBits(ctx.mkBV(op - ICONST_0, 32));
                 case LCONST_0, LCONST_1 -> f.pushBits(ctx.mkBV(op == LCONST_0 ? 0L : 1L, 64));
@@ -424,10 +569,26 @@ final class SymbolicExecutor {
                     }
                     String allocKey = depth + ":" + target.signature() + ":" + work.round + ":" + pc;
                     int id = allocSiteIds.computeIfAbsent(allocKey, k -> nextAllocId++);
-                    ArrayExpr<BitVecSort, BitVecSort> empty = (ArrayExpr<BitVecSort, BitVecSort>)
-                            ctx.mkConstArray(ctx.mkBitVecSort(32), ctx.mkBV(0, arrType.bits));
-                    f.heap.put(id, new Arr(arrType, empty, len));
-                    f.push(new Val.Ref(id));
+                    BitVecExpr sLen = blastFixedArrays ? (BitVecExpr) len.simplify() : len;
+                    Arr allocated;
+                    if (blastFixedArrays && sLen instanceof BitVecNum num) {
+                        long n = num.getBigInteger().longValue();
+                        if (n >= 0 && n <= MAX_BLAST_ALLOC) {
+                            allocated = new Arr.Fixed(arrType, Collections.nCopies((int) n, ctx.mkBV(0, arrType.bits)));
+                        } else {
+                            usedSymbolicArray = true;
+                            ArrayExpr<BitVecSort, BitVecSort> empty = (ArrayExpr<BitVecSort, BitVecSort>)
+                                    ctx.mkConstArray(ctx.mkBitVecSort(32), ctx.mkBV(0, arrType.bits));
+                            allocated = new Arr.Symbolic(arrType, empty, len);
+                        }
+                    } else {
+                        usedSymbolicArray = true;
+                        ArrayExpr<BitVecSort, BitVecSort> empty = (ArrayExpr<BitVecSort, BitVecSort>)
+                                ctx.mkConstArray(ctx.mkBitVecSort(32), ctx.mkBV(0, arrType.bits));
+                        allocated = new Arr.Symbolic(arrType, empty, len);
+                    }
+                    f.heap.put(id, allocated);
+                    f.push(Val.Ptr.of(ctx, id));
                 }
                 case ARRAYLENGTH -> {
                     Val ref = f.pop();
@@ -435,7 +596,7 @@ final class SymbolicExecutor {
                             target.signature() + ": possible null dereference at @" + pc)) {
                         continue;
                     }
-                    f.pushBits(resolveArr(ref, f.heap).len);
+                    f.pushBits(resolveArr(ref, f.heap).len(ctx));
                 }
                 case IALOAD, LALOAD, BALOAD, SALOAD, CALOAD -> {
                     BitVecExpr idx = f.popBits();
@@ -445,12 +606,12 @@ final class SymbolicExecutor {
                         continue;
                     }
                     Arr arr = resolveArr(ref, f.heap);
-                    BoolExpr inBounds = ctx.mkAnd(ctx.mkBVSGE(idx, ctx.mkBV(0, 32)), ctx.mkBVSLT(idx, arr.len));
+                    BoolExpr inBounds = ctx.mkAnd(ctx.mkBVSGE(idx, ctx.mkBV(0, 32)), ctx.mkBVSLT(idx, arr.len(ctx)));
                     if (!checkSafe(f, inBounds, target.signature() + ": possible array index out of bounds at @" + pc)) {
                         continue;
                     }
-                    BitVecExpr raw = (BitVecExpr) ctx.mkSelect(arr.elems, idx);
-                    f.pushBits(widenAfterLoad(arr.type, raw));
+                    BitVecExpr raw = selectElem(arr, idx);
+                    f.pushBits(widenAfterLoad(arr.type(), raw));
                 }
                 case IASTORE, LASTORE, BASTORE, SASTORE, CASTORE -> {
                     BitVecExpr val = f.popBits();
@@ -461,11 +622,11 @@ final class SymbolicExecutor {
                         continue;
                     }
                     Arr arr = resolveArr(ref, f.heap);
-                    BoolExpr inBounds = ctx.mkAnd(ctx.mkBVSGE(idx, ctx.mkBV(0, 32)), ctx.mkBVSLT(idx, arr.len));
+                    BoolExpr inBounds = ctx.mkAnd(ctx.mkBVSGE(idx, ctx.mkBV(0, 32)), ctx.mkBVSLT(idx, arr.len(ctx)));
                     if (!checkSafe(f, inBounds, target.signature() + ": possible array index out of bounds at @" + pc)) {
                         continue;
                     }
-                    storeArr(ref, f.heap, idx, val, ctx.mkTrue());
+                    storeArr(ref, f.heap, idx, val);
                 }
                 case GOTO -> next = code.indexOf(((JumpInsnNode) insn).label);
                 case IFNULL, IFNONNULL -> {

@@ -39,3 +39,23 @@ id,oldMethod,newMethod,sig,min,max,maxArrayLen,expected,oracle
 19E,demo.ExtendedCases#reverseCopy,demo.ExtendedCases#directReverse,([I)[I,-2147483648,2147483647,5,EQUIVALENT_IN_DOMAIN,proof
 20D,demo.ExtendedCases#linearAccum,demo.ExtendedCases#offByOneAccum,(III)I,0,1000000,0,DIFFERENT,1|5|0
 20E,demo.ExtendedCases#linearAccum,demo.ExtendedCases#closedAccum,(III)I,0,1000000,0,EQUIVALENT_IN_DOMAIN,proof
+21D,demo.ArrayMutationCases#insertionSort,demo.ArrayMutationCases#insertionSortBug,([I)V,-2147483648,2147483647,4,DIFFERENT,[2; 1]
+21E,demo.ArrayMutationCases#insertionSort,demo.ArrayMutationCases#bubbleSort,([I)V,-2147483648,2147483647,4,EQUIVALENT_IN_DOMAIN,proof
+22D,demo.ArrayMutationCases#compactAndZero,demo.ArrayMutationCases#compactNoZero,([II)I,-2147483648,2147483647,5,DIFFERENT,[5]|5
+22E,demo.ArrayMutationCases#compactAndZero,demo.ArrayMutationCases#compactSkipSelf,([II)I,-2147483648,2147483647,5,EQUIVALENT_IN_DOMAIN,proof
+23D,demo.ArrayMutationCases#dedupAdjacent,demo.ArrayMutationCases#dedupMissingLastCopy,([I)I,-2147483648,2147483647,5,DIFFERENT,[1; 1; 2]
+23E,demo.ArrayMutationCases#dedupAdjacent,demo.ArrayMutationCases#dedupLookAhead,([I)I,-2147483648,2147483647,5,EQUIVALENT_IN_DOMAIN,proof
+24D,demo.ArrayMutationCases#moveZeros,demo.ArrayMutationCases#moveZerosMissLastZero,([I)V,-2147483648,2147483647,5,DIFFERENT,[0; 1]
+24E,demo.ArrayMutationCases#moveZeros,demo.ArrayMutationCases#moveZerosBySwap,([I)V,-2147483648,2147483647,5,EQUIVALENT_IN_DOMAIN,proof
+25D,demo.ArrayMutationCases#clampInPlace,demo.ArrayMutationCases#clampRejectEqualBounds,([III)I,-2147483648,2147483647,5,DIFFERENT,[0]|5|5
+25E,demo.ArrayMutationCases#clampInPlace,demo.ArrayMutationCases#clampWithHelper,([III)I,-2147483648,2147483647,5,EQUIVALENT_IN_DOMAIN,proof
+26D,demo.ArrayMutationCases#prefixSumInPlace,demo.ArrayMutationCases#prefixSumRightToLeft,([I)V,-2147483648,2147483647,5,DIFFERENT,[1; 2; 3]
+26E,demo.ArrayMutationCases#prefixSumInPlace,demo.ArrayMutationCases#prefixSumWithAcc,([I)V,-2147483648,2147483647,5,EQUIVALENT_IN_DOMAIN,proof
+27D,demo.ArrayMutationCases#rotateRightOne,demo.ArrayMutationCases#rotateRightForwardShift,([I)V,-2147483648,2147483647,5,DIFFERENT,[1; 2; 3]
+27E,demo.ArrayMutationCases#rotateRightOne,demo.ArrayMutationCases#rotateRightByReverse,([I)V,-2147483648,2147483647,5,EQUIVALENT_IN_DOMAIN,proof
+28D,demo.ArrayMutationCases#asciiToUpper,demo.ArrayMutationCases#asciiToUpperMissZ,([B)V,-128,127,5,DIFFERENT,[122]
+28E,demo.ArrayMutationCases#asciiToUpper,demo.ArrayMutationCases#asciiToUpperBitmask,([B)V,-128,127,5,EQUIVALENT_IN_DOMAIN,proof
+29D,demo.ArrayMutationCases#replaceChar,demo.ArrayMutationCases#replaceCharOnlyFirst,([CCC)I,0,65535,5,DIFFERENT,[65; 65]|65|66
+29E,demo.ArrayMutationCases#replaceChar,demo.ArrayMutationCases#replaceCharReverse,([CCC)I,0,65535,5,EQUIVALENT_IN_DOMAIN,proof
+30D,demo.ArrayMutationCases#swapPrefix,demo.ArrayMutationCases#swapPrefixMissingTemp,([I[I)I,-2147483648,2147483647,4,DIFFERENT,[1]|[2]
+30E,demo.ArrayMutationCases#swapPrefix,demo.ArrayMutationCases#swapPrefixXor,([I[I)I,-2147483648,2147483647,4,EQUIVALENT_IN_DOMAIN,proof
